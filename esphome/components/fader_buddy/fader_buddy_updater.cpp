@@ -13,6 +13,13 @@
  * limitations under the License.
  */
 
+/*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 ci/util/sync_shared_files.py --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: hostLib/src/fader_buddy_updater.cpp
+ */
+
 #include "fader_buddy_updater.h"
 
 #include <stdio.h>
@@ -110,7 +117,7 @@ bool FirmwareUpdater::write_page_(uint32_t page) {
                              options_.retry_attempts, options_.retry_delay_ms)) {
     return false;
   }
-  pages_written_ = pages_written_ + 1;
+  pages_written_++;
   return true;
 }
 
@@ -182,7 +189,7 @@ bool FirmwareUpdater::tick() {
              "update_firmware: firmware v%u.%u predates I2C bootloader entry (needs >= v%u.%u); one-time UPDI "
              "migration required",
              current >> 8, current & 0xFF, FW_VERSION_BOOTLOADER_ENTRY >> 8, FW_VERSION_BOOTLOADER_ENTRY & 0xFF);
-        fail_(UpdateError::PREDATES_BOOTLOADER_ENTRY, "firmware predates bootloader entry");
+        fail_(UpdateError::PREDATES_BOOTLOADER_ENTRY, "FW too old; UPDI reflash required");
         return false;
       }
 

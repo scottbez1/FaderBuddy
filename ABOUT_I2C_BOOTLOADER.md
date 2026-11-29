@@ -90,7 +90,7 @@ together, and add any new one to this table, with a pointer comment beside it.
 | `platformio.ini`, `env:fb_bootloader_only`: `-Wl,--defsym=__TEXT_REGION_LENGTH__=` | `0x600` | `BL_APP_START` |
 | `platformio.ini`, `env:fb_bootloader_only`: `board_upload.maximum_size` | `1536` | `BL_APP_START` |
 | `platformio.ini`, `env:fb_bootloader_only` upload command: `--bootend` / `--append` | `0x06` / `0x00` | `BL_BOOTEND` / `BL_APPEND` |
-| `esphome/components/fader_buddy/bootloader_protocol.h` | the whole header | the canonical header. Must stay byte-identical; CI (`ci/util/check_i2c_data_sync.py`) fails if it drifts |
+| `esphome/components/fader_buddy/bootloader_protocol.h` | the whole header | the canonical header. Must stay byte-identical; CI (`ci/util/sync_shared_files.py`) fails if it drifts |
 | `production_tools/programAndTest/factory_test_images/` | a binary linked at `0x600` | `BL_APP_START`. Regenerate it (see its README) |
 | `CLAUDE.md`, the `pymcuprog read ... -o 0x600` example | `0x600` | `BL_APP_START`. Documentation only |
 | Every board already built | its `BOOTEND`/`APPEND` fuses and bootloader | the values at the time it was made. Neither can change in the field (UPDI only), so a new split also makes new app images incompatible with those boards, and the ESPHome component and the release images would have to deal with both |
@@ -374,9 +374,8 @@ array. The component is `MULTI_CONF`, and many faders normally run the same
 firmware, so the blob is emitted once per distinct image and shared across
 instances rather than duplicating roughly 14 KB per fader.
 
-**The sequence** lives in one place, `FirmwareUpdater` in the host library
-(`hostLib/src/fader_buddy_updater.{h,cpp}`), which both the component and the
-jig run: probe register `0x00` → if not
+**The sequence** lives in one place, the host library's `FirmwareUpdater`,
+which both the component and the jig run: probe register `0x00` → if not
 already resident, `REG_ENTER_BOOTLOADER` and wait for the marker → `ERASE_APP` →
 stream pages 1..N-1 → `GET_VERSION_CRC16` over them → page 0 → whole-image
 `GET_VERSION_CRC16` → `RUN_APP` → re-read `REG_FW_VERSION` to confirm. See
@@ -412,9 +411,8 @@ bootloader has no `REG_STATE` to read.
 - **Never interrupt the user.** The run waits, bounded, for the fader to leave
   `MODE_INPUT_ACTIVE` before taking the bus, and reports failure if it is still
   in use.
-- **One fader at a time.** This one is the ESPHome component's, not the
-  library's - it is about faders sharing a bus, which only the host knows. A
-  class-static flag stops a second concurrent
+- **One fader at a time.** The ESPHome component manages multiple update
+  requests on the same bus. A class-static flag stops a second concurrent
   update across all instances. It is claimed before the first tick and held for
   the whole run, which matters because the sequence is interruptible: without
   it, a second fader could start in a gap between the first one's slices. A
@@ -566,7 +564,7 @@ tools use (`firmware/tools/fb_image/`).
 
 **`i2c_data.h` and `bootloader_protocol.h` are hand-synced across copies** —
 firmware, `esphome/components/fader_buddy/`, the jig, and the WebHID JS
-constants. `ci/util/check_i2c_data_sync.py` enforces the C copies on every push;
+constants. `ci/util/sync_shared_files.py` enforces the C copies on every push;
 the WebHID copy is still on you.
 
 ## Related documentation

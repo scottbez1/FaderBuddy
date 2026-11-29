@@ -172,7 +172,7 @@ pio ci hostLib/examples/basic --lib hostLib --board esp32dev
 
 # After editing hostLib/src/ or firmware/src/shared/: refresh every copy (the ESPHome
 # component's, and hostLib's protocol headers). CI runs this without --fix.
-python3 ci/util/check_i2c_data_sync.py --fix
+python3 ci/util/sync_shared_files.py --fix
 ```
 
 Versioned on its own in `hostLib/library.json` (see CHANGELOG.md). Published to the
@@ -431,7 +431,7 @@ The file `firmware/src/shared/i2c_data.h` contains the I2C protocol definitions 
 - The WebHID demo tool (JavaScript implementation)
 
 When modifying the I2C protocol, ensure changes are compatible across all consumers,
-then run `python3 ci/util/check_i2c_data_sync.py --fix` to refresh the copies (CI fails
+then run `python3 ci/util/sync_shared_files.py --fix` to refresh the copies (CI fails
 on drift). Host-side protocol logic - feature gates on the firmware version, the
 speed-byte rule, the update sequence - belongs in hostLib, not in an individual host.
 

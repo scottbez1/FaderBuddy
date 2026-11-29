@@ -14,6 +14,13 @@
  */
 
 /*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 ci/util/sync_shared_files.py --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: hostLib/src/fader_buddy_host.h
+ */
+
+/*
  * One fader, as a host application sees it: layers, moves, haptics, touch and
  * gesture events, self-calibration, and firmware updates. This is the ESPHome
  * component's behaviour with the ESPHome removed - the component is a thin
@@ -70,7 +77,7 @@ class FaderBuddyListener {
   // that had none). Uppercase hex.
   virtual void on_serial_number(const char *serial) { (void) serial; }
   // Anything a status display would show changed: firmware version, device
-  // reachability, calibration status, whether an update is offered.
+  // reachability, calibration status, firmware_update_status().
   virtual void on_status_changed() {}
 
   // Firmware update in progress, with no percentage: "waiting for fader",
@@ -90,7 +97,7 @@ class FaderBuddyListener {
   }
 };
 
-class FaderBuddy : protected UpdateObserver {
+class FaderBuddy : private UpdateObserver {
  public:
   enum CalibrationStatus : uint8_t {
     CALIBRATION_UNKNOWN,         // nothing worth showing
@@ -101,8 +108,20 @@ class FaderBuddy : protected UpdateObserver {
     CALIBRATION_FAILED,          // endpoint sweep found no usable travel
   };
 
+  // What installing the packaged image would do, from cached state.
+  enum class UpdateStatus : uint8_t {
+    NO_IMAGE,       // no firmware image configured
+    UP_TO_DATE,     // the fader already runs the packaged version
+    AVAILABLE,      // an update would change something, and can run over I2C.
+                    // Also a fader that isn't answering or is stuck in its
+                    // bootloader: an update is how those get recovered
+    UPDI_REQUIRED,  // out of date, but the firmware can't enter its bootloader
+                    // over I2C (or speaks too old a protocol): UPDI reflash only
+  };
+
   FaderBuddy(Transport &transport, Platform &platform);
-  virtual ~FaderBuddy() = default;
+  FaderBuddy(const FaderBuddy &) = delete;
+  FaderBuddy &operator=(const FaderBuddy &) = delete;
 
   void set_listener(FaderBuddyListener *listener) { listener_ = listener; }
 
@@ -153,9 +172,6 @@ class FaderBuddy : protected UpdateObserver {
   // it can only be fixed by a UPDI reflash. poll() and loop() do nothing.
   bool is_incompatible() const { return incompatible_; }
   bool speed_supported() const { return speed_supported_; }
-  // Can this fader enter its bootloader over I2C? False for firmware older
-  // than FW_VERSION_BOOTLOADER_ENTRY, and when no version could be read.
-  bool bootloader_entry_supported() const;
 
   // --- Firmware update ---
   // image/length/crc16 describe the exact page-aligned APPCODE bytes;
@@ -164,24 +180,15 @@ class FaderBuddy : protected UpdateObserver {
   bool has_firmware_image() const { return firmware_.data != nullptr; }
   uint16_t get_packaged_firmware_version() const { return firmware_.fw_version; }
   uint32_t get_packaged_firmware_length() const { return firmware_.length; }
+  // Bus-free; for display. update_firmware() decides over the wire.
+  UpdateStatus firmware_update_status() const;
   // Start an update. Returns at once; the transfer runs from loop(), and the
-  // outcome arrives at on_firmware_update_result(). A no-op success if the
-  // fader already runs the packaged version. Waits (bounded) for the user to
-  // let go of the fader before starting.
-  virtual void update_firmware();
-  // update_firmware(), but reject a request with nothing to install without
-  // touching the bus. force skips that check, e.g. to downgrade.
-  void start_firmware_update(bool force = false);
-  virtual bool firmware_update_in_progress() const { return update_phase_ != UPDATE_PHASE_IDLE; }
-  // Whether an update would do anything: offered && possible. Bus-free, from
-  // cached state; update_firmware() re-checks over the wire.
-  bool firmware_update_available() const;
-  // Would installing the packaged image change anything? Deliberately ignores
-  // whether it can be installed, so a fader needing a UPDI reflash still shows
-  // as out of date.
-  bool firmware_update_offered() const;
-  // Could an install run against this fader at all?
-  bool firmware_update_possible() const;
+  // outcome arrives at on_firmware_update_result(). Waits (bounded) for the
+  // user to let go of the fader, then asks the fader its version: one already
+  // running the packaged version is a no-op success, unless force (e.g. to
+  // downgrade, or to reinstall the same version).
+  void update_firmware(bool force = false);
+  bool firmware_update_in_progress() const { return update_phase_ != UPDATE_PHASE_IDLE; }
   // Re-read the fader's firmware version (or re-probe one that never answered).
   void refresh_firmware_state();
 
@@ -189,26 +196,11 @@ class FaderBuddy : protected UpdateObserver {
   const FaderBuddyDevice &device() const { return device_; }
   Platform &platform() const { return platform_; }
 
- protected:
-  // Validate an update request, reporting a rejection to the listener.
-  // Returns true if it was rejected.
-  bool reject_update_request_();
-  // Start an update that has passed reject_update_request_().
-  void begin_update_();
-  // An update started by begin_update_() has finished, successfully or not.
-  // Called after the fader's state has been re-read and on_status_changed()
-  // fired, just before on_firmware_update_result(). Rejected requests, which
-  // never started, don't come through here.
-  virtual void on_update_attempt_finished_(bool success, const char *error) {
-    (void) success;
-    (void) error;
-  }
-
+ private:
   // UpdateObserver
   void on_update_stage(UpdateStage stage) override;
   void on_update_pages_written(uint32_t written, uint32_t total) override;
 
- private:
   void probe_and_init_(bool first_attempt);
   void start_awaiting_device_();
   void retry_probe_();
@@ -217,7 +209,6 @@ class FaderBuddy : protected UpdateObserver {
   enum MotorCalReadResult { MOTOR_CAL_UNKNOWN, MOTOR_CAL_ABSENT, MOTOR_CAL_PRESENT };
   MotorCalReadResult read_motor_calibration_();
   bool read_sensor_data_();
-  bool write_with_retry_(const uint8_t *data, size_t len, uint8_t retries = 3);
   void send_layer_haptic_config_(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength);
   void fire_deferred_moves_();
   void update_tick_();
@@ -280,6 +271,7 @@ class FaderBuddy : protected UpdateObserver {
   };
   UpdatePhase update_phase_{UPDATE_PHASE_IDLE};
   uint32_t update_deadline_{0};
+  bool update_force_{false};
   uint8_t update_progress_pct_{0xFF};  // last published step; 0xFF = none yet
 };
 

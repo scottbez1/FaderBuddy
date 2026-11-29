@@ -14,6 +14,13 @@
  */
 
 /*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 ci/util/sync_shared_files.py --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: hostLib/src/fader_buddy_platform.h
+ */
+
+/*
  * What the host library needs from whatever it runs on: a way to talk to one
  * fader, and a clock. Kept free of any framework header so the same code builds
  * under Arduino, ESP-IDF (ESPHome) and the native unit tests.

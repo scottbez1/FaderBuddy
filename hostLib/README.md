@@ -48,7 +48,7 @@ The protocol headers (`i2c_data.h`, `bootloader_protocol.h`) are copies of
 library's sources. Edit the originals, then:
 
 ```bash
-python3 ci/util/check_i2c_data_sync.py --fix   # from the repo root; CI runs it without --fix
+python3 ci/util/sync_shared_files.py --fix   # from the repo root; CI runs it without --fix
 ```
 
 Unit tests run natively against a simulated fader (application and bootloader):

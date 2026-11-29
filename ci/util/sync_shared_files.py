@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 #
 # Verifies that every copy of a shared source file is byte-for-byte identical
-# to its canonical copy. Run with --fix to update the copies instead.
+# to its canonical copy, and that every canonical file carries the standard
+# "shared file" banner (SHARED_BANNER below) just under its license comment, so
+# anyone opening a copy is told where to edit. The banner's
+# `shared-file-canonical:` line must name the file itself; the check fails if
+# it is missing or names anything else. Run with --fix to write missing or
+# outdated banners and update the copies instead.
 #
 # Two kinds of shared source:
 #   - the protocol headers, canonical under firmware/src/shared/, copied into
@@ -26,6 +31,7 @@ ESPHOME = REPO_ROOT / 'esphome/components/fader_buddy'
 # (the component has its own) or the umbrella header.
 HOSTLIB_FOR_ESPHOME = [
     'fader_buddy_platform.h',
+    'fader_buddy_platform.cpp',
     'fader_buddy_protocol.h',
     'fader_buddy_protocol.cpp',
     'fader_buddy_device.h',
@@ -50,6 +56,37 @@ SHARED_FILES = {
 for name in HOSTLIB_FOR_ESPHOME:
     SHARED_FILES[HOSTLIB / name] = [ESPHOME / name]
 
+SCRIPT = Path(__file__).resolve().relative_to(REPO_ROOT)
+
+# Goes directly below the license comment of every canonical file. It names
+# only the canonical path, so it reads the same in the canonical file and in
+# every copy, and the copies stay byte-for-byte identical.
+SHARED_BANNER = """/*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 {script} --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: {canonical}
+ */
+"""
+
+
+def banner_for(canonical):
+    return SHARED_BANNER.format(canonical=canonical.relative_to(REPO_ROOT), script=SCRIPT)
+
+
+def with_banner(text, banner):
+    """text with banner placed after its leading license comment, or None if
+    the file doesn't start with one."""
+    if not text.startswith('/*'):
+        return None
+    end = text.index('*/') + len('*/\n')
+    head, rest = text[:end], text[end:]
+    if rest.startswith('\n' + banner):
+        return text
+    if rest.startswith('\n/*\n * SHARED FILE'):  # an outdated banner: replace it
+        rest = rest[rest.index('*/') + len('*/\n'):]
+    return head + '\n' + banner + rest
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -60,6 +97,20 @@ def main():
     status = 0
     for canonical, copies in SHARED_FILES.items():
         canonical_text = canonical.read_text()
+        expected = with_banner(canonical_text, banner_for(canonical))
+        if expected is None:
+            print(f'error: {canonical.relative_to(REPO_ROOT)} does not start with a license comment',
+                  file=sys.stderr)
+            status = 1
+        elif expected != canonical_text:
+            if args.fix:
+                canonical.write_text(expected)
+                canonical_text = expected
+                print(f'added shared-file banner to {canonical.relative_to(REPO_ROOT)}')
+            else:
+                print(f'error: {canonical.relative_to(REPO_ROOT)} is missing its shared-file banner, or its '
+                      f'banner names the wrong file (run {Path(__file__).name} --fix)', file=sys.stderr)
+                status = 1
         for copy in copies:
             copy_text = copy.read_text() if copy.exists() else ''
             if copy_text == canonical_text:

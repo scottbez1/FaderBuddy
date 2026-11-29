@@ -33,7 +33,7 @@
 #include "i2c_data.h"
 
 // The host library (hostLib/ at the repo root). These files are copies -
-// edit hostLib/src/ and run ci/util/check_i2c_data_sync.py --fix.
+// edit hostLib/src/ and run ci/util/sync_shared_files.py --fix.
 #include "fader_buddy_host.h"
 
 namespace esphome {
@@ -66,21 +66,13 @@ class EsphomePlatform : public ::faderbuddy::Platform {
   void log(::faderbuddy::LogLevel level, const char *format, va_list args) override;
 };
 
-// Constructed before the library base, which holds references to both.
-struct FaderBuddyHostAdapters {
-  explicit FaderBuddyHostAdapters(i2c::I2CDevice *device) : host_transport_(device) {}
-  EsphomeTransport host_transport_;
-  EsphomePlatform host_platform_;
-};
-
-// The fader itself is ::faderbuddy::FaderBuddy; this adds what is specific to
-// ESPHome: the component lifecycle, automation triggers, Home Assistant
-// entities, and serializing firmware updates across faders sharing a bus.
-class FaderBuddy : public PollingComponent,
-                   public i2c::I2CDevice,
-                   private FaderBuddyHostAdapters,
-                   public ::faderbuddy::FaderBuddy,
-                   protected ::faderbuddy::FaderBuddyListener {
+// One fader: the host library's ::faderbuddy::FaderBuddy, which this owns,
+// plus what is specific to ESPHome - the component lifecycle, automation
+// triggers, Home Assistant entities, and taking turns with the other faders on
+// the bus for firmware updates. The public methods below pass through to the
+// library (hostLib/src/fader_buddy_host.h documents them) and are listed here
+// so this interface stays fixed when the library's changes.
+class FaderBuddy : public PollingComponent, public i2c::I2CDevice, protected ::faderbuddy::FaderBuddyListener {
  public:
   FaderBuddy();
 
@@ -91,13 +83,41 @@ class FaderBuddy : public PollingComponent,
   void dump_config() override;
   float get_setup_priority() const override;
 
-  // The rest of the public interface - layers, moves, haptics, calibration,
-  // firmware version and updates - is inherited from ::faderbuddy::FaderBuddy.
-  // See hostLib/src/fader_buddy_host.h.
+  // Layers and movement
+  void set_active_layer(uint8_t layer_index) { fader_.set_active_layer(layer_index); }
+  uint8_t get_active_layer() const { return fader_.get_active_layer(); }
+  // Moves at the layer's configured default speed (see set_layer_default_speed).
+  void remote_move_to(uint8_t position, uint8_t layer = 0) { fader_.remote_move_to(position, layer); }
+  // speed: unitless 0-255, where LAYER_SPEED_FULL (255) is full speed.
+  void remote_move_to(uint8_t position, uint8_t layer, uint8_t speed) { fader_.remote_move_to(position, layer, speed); }
+  uint8_t get_position(uint8_t layer = 0) const { return fader_.get_position(layer); }
+  void set_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count = 0, uint8_t detent_strength = 0) {
+    fader_.set_layer_haptic_config(layer, mode, detent_count, detent_strength);
+  }
+  void run_self_calibration() { fader_.run_self_calibration(); }
 
+  // Configuration, from codegen
+  void set_invert(bool invert) { fader_.set_invert(invert); }
+  void set_layer_value_change_min_interval(uint8_t layer, uint32_t min_interval_ms) {
+    fader_.set_layer_value_change_min_interval(layer, min_interval_ms);
+  }
+  void set_layer_default_speed(uint8_t layer, uint8_t speed) { fader_.set_layer_default_speed(layer, speed); }
+  uint8_t get_layer_default_speed(uint8_t layer) const { return fader_.get_layer_default_speed(layer); }
+  void store_initial_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength) {
+    fader_.store_initial_layer_haptic_config(layer, mode, detent_count, detent_strength);
+  }
+  // The packaged application image, embedded once and shared across
+  // MULTI_CONF instances. See ABOUT_I2C_BOOTLOADER.md.
+  void set_firmware_image(const uint8_t *image, uint32_t length, uint16_t image_crc16, uint16_t fw_version) {
+    fader_.set_firmware_image(image, length, image_crc16, fw_version);
+  }
+
+  // Identity
+  // Packed (major << 8) | minor; FW_VERSION_NONE for firmware with no version register.
+  uint16_t get_firmware_version() const { return fader_.get_firmware_version(); }
   // Chip serial number (10-byte factory ID, read once at setup). Returns an
   // uppercase hex string (e.g. "AABBCCDDEEFF00112233"), or "" if not yet read.
-  std::string get_serial_number() const { return ::faderbuddy::FaderBuddy::get_serial_number(); }
+  std::string get_serial_number() const { return fader_.get_serial_number(); }
   void set_serial_text_sensor(text_sensor::TextSensor *s) { serial_text_sensor_ = s; }
   // Diagnostic text sensor: firmware version, "not responding", a required
   // UPDI reflash, or update progress.
@@ -106,17 +126,22 @@ class FaderBuddy : public PollingComponent,
   void set_update_entity(FaderBuddyUpdate *u) { update_entity_ = u; }
 #endif
 
+  // Firmware update
   // Manual update action: starts an update and returns immediately. The
   // transfer then runs a slice at a time from loop(). The outcome arrives on
   // the on_firmware_update_result trigger, not from here. Only one fader
   // updates at a time, since they share the bus: a request made while another
   // fader is updating waits, shown as "Update pending", and starts when the
-  // bus frees up.
-  void update_firmware() override;
+  // bus frees up. A fader already running the packaged version is a no-op
+  // success, unless force (e.g. to downgrade).
+  void update_firmware(bool force = false);
   // True between update_firmware() and the result trigger, waiting time included.
-  bool firmware_update_in_progress() const override {
-    return ::faderbuddy::FaderBuddy::firmware_update_in_progress() || update_pending_;
-  }
+  bool firmware_update_in_progress() const { return fader_.firmware_update_in_progress() || update_pending_; }
+  // What an update would do. Bus-free, from cached state.
+  ::faderbuddy::FaderBuddy::UpdateStatus firmware_update_status() const { return fader_.firmware_update_status(); }
+  // Home Assistant's "check for updates": re-read the fader's firmware version
+  // (or re-probe one that never answered) and republish.
+  void refresh_firmware_state() { fader_.refresh_firmware_state(); }
 
   Trigger<uint8_t, uint8_t> *get_on_manual_move_trigger() const { return on_manual_move_; }
   Trigger<uint8_t, uint8_t> *get_on_raw_position_update_trigger() const { return on_raw_position_update_; }
@@ -136,11 +161,7 @@ class FaderBuddy : public PollingComponent,
   void on_status_changed() override;
   void on_firmware_update_stage(const char *label) override;
   void on_firmware_update_progress(const char *label, uint8_t percent) override;
-  void on_firmware_update_result(bool success, const char *error) override {
-    on_firmware_update_result_->trigger(success, std::string(error));
-  }
-  // ::faderbuddy::FaderBuddy
-  void on_update_attempt_finished_(bool success, const char *error) override;
+  void on_firmware_update_result(bool success, const char *error) override;
 
   Trigger<uint8_t, uint8_t> *on_manual_move_{new Trigger<uint8_t, uint8_t>()};
   Trigger<uint8_t, uint8_t> *on_raw_position_update_{new Trigger<uint8_t, uint8_t>()};
@@ -151,7 +172,7 @@ class FaderBuddy : public PollingComponent,
  private:
   // Claim the bus and start the transfer. The caller has already checked that
   // the bus is free.
-  void start_update_();
+  void start_update_(bool force);
   // The fader's version as reported to the update entity. Home Assistant
   // compares it against the packaged version, so it must parse as a version.
   // Extra detail goes in a semver build-metadata suffix, which doesn't affect
@@ -173,6 +194,12 @@ class FaderBuddy : public PollingComponent,
   // Publish status_text_() and the update entity state together.
   void publish_firmware_state_();
 
+  // Declared in this order so the fader is constructed after the two
+  // adapters it holds references to.
+  EsphomeTransport transport_{this};
+  EsphomePlatform platform_;
+  ::faderbuddy::FaderBuddy fader_{transport_, platform_};
+
   text_sensor::TextSensor *serial_text_sensor_{nullptr};
   text_sensor::TextSensor *status_text_sensor_{nullptr};
 #ifdef USE_UPDATE
@@ -190,6 +217,7 @@ class FaderBuddy : public PollingComponent,
   // it once s_update_in_progress clears, so waiting faders go in loop (YAML)
   // order rather than request order.
   bool update_pending_{false};
+  bool update_pending_force_{false};
 };
 
 // Action classes for automation

@@ -14,6 +14,13 @@
  */
 
 /*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 ci/util/sync_shared_files.py --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: hostLib/src/fader_buddy_device.h
+ */
+
+/*
  * One fader's registers, application and bootloader both, as typed calls. No
  * policy: no version checks, no state, no logging. Callers that want the rules
  * (when the speed byte may be sent, when a bootloader can be entered) use

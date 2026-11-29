@@ -20,6 +20,8 @@
 #include <FS.h>
 #include <LittleFS.h>
 
+#include <atomic>
+
 #include "Adafruit_INA3221.h"
 #include "FaderBuddyHost.h"
 #include "fader_app_image.h"
@@ -73,14 +75,68 @@ TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite sprite = TFT_eSprite(&tft);
 
 TwoWire WireFaderBuddy = TwoWire(1);  // Use second I2C peripheral
+// The library's Platform for the jig. Its log lines are queued, not printed:
+// the install runs on the other core, and this serial port also carries the
+// >>...<< lines test_host.py parses, so a line printed from there could land in
+// the middle of one. loop() - the only writer of Serial - prints the queue
+// between its own lines (faderPlatform.printQueued()).
+class JigPlatform : public faderbuddy::Platform {
+ public:
+  void begin() { queue_ = xQueueCreate(16, sizeof(Line)); }
+
+  uint32_t millis() override { return ::millis(); }
+  void delay_ms(uint32_t ms) override { ::delay(ms); }
+
+  void log(faderbuddy::LogLevel level, const char *format, va_list args) override {
+    if (queue_ == nullptr || level > faderbuddy::LogLevel::INFO) {
+      return;
+    }
+    static const char PREFIX[] = {'E', 'W', 'I', 'C', 'D', 'V'};
+    Line line;
+    int n = snprintf(line.text, sizeof(line.text), "[fader_buddy %c] ", PREFIX[(uint8_t)level]);
+    vsnprintf(line.text + n, sizeof(line.text) - n, format, args);
+    xQueueSend(queue_, &line, 0);  // a full queue drops the line rather than stall the install
+  }
+
+  void printQueued() {
+    Line line;
+    while (queue_ != nullptr && xQueueReceive(queue_, &line, 0) == pdTRUE) {
+      Serial.println(line.text);
+    }
+  }
+
+ private:
+  struct Line {
+    char text[160];
+  };
+  QueueHandle_t queue_ = nullptr;
+};
+
 // The DUT, through the shared host library (hostLib/). The app and its
-// bootloader answer at the same address. No library logging: this serial port
-// carries the >>...<< protocol test_host.py parses, and the install runs on
-// another core, so its lines could land in the middle of one.
+// bootloader answer at the same address.
 faderbuddy::WireTransport faderTransport(WireFaderBuddy, BL_I2C_BASE_ADDRESS);
-faderbuddy::ArduinoPlatform faderPlatform;
+JigPlatform faderPlatform;
 faderbuddy::FaderBuddyDevice faderBuddy(faderTransport, faderPlatform);
-faderbuddy::FirmwareUpdater faderUpdater(faderBuddy);
+
+// What the display needs from an install running on the other core, written
+// by the updater's callbacks there and read by loop() here.
+struct InstallProgress : faderbuddy::UpdateObserver {
+  std::atomic<uint32_t> pagesWritten{0};
+  std::atomic<bool> pastWrite{false};  // erase/stream done: verifying or later
+
+  void reset() {
+    pagesWritten = 0;
+    pastWrite = false;
+  }
+  void on_update_stage(faderbuddy::UpdateStage stage) override {
+    if ((uint8_t)stage > (uint8_t)faderbuddy::UpdateStage::WRITE) {
+      pastWrite = true;
+    }
+  }
+  void on_update_pages_written(uint32_t written, uint32_t) override { pagesWritten = written; }
+};
+InstallProgress installProgress;
+faderbuddy::FirmwareUpdater faderUpdater(faderBuddy, &installProgress);
 
 uint32_t bootTime = 0;
 
@@ -252,6 +308,7 @@ void setup() {
   WireFaderBuddy.begin(PIN_FADER_BUDDY_SDA, PIN_FADER_BUDDY_SCL);
   WireFaderBuddy.setClock(100000);
   WireFaderBuddy.setTimeOut(250);  // tolerate bootloader CRC-compute clock stretching
+  faderPlatform.begin();
   startBootloadStreamTask();
 
   // Initialize servo - move to clear position and disable after 2 seconds
@@ -535,7 +592,7 @@ void updateDisplay(float v0, float c0, float v1, float c1) {
   // incrementally as it runs.
   if (bootloadActive()) {
     uint32_t done = testTracking.bootloadPageIndex;
-    if ((uint8_t)faderUpdater.stage() > (uint8_t)faderbuddy::UpdateStage::WRITE) {
+    if (installProgress.pastWrite) {
       done = testTracking.bootloadTotalPages;
     }
     int barX = 4, barY = 34, barW = 127, barH = 5;
@@ -884,11 +941,14 @@ bool bootloadActive() {
 // WireFaderBuddy while an install is running - the display is SPI and the
 // INA3221 is on the other I2C peripheral - so the two run without contending.
 //
-// The task publishes completion through installState; the outcome and page
-// progress are read from faderUpdater.
+// The two cores share only atomics. The task publishes progress through
+// installProgress and completion through installState; loop() reads
+// faderUpdater's outcome only once installState says INSTALL_DONE, by which
+// point the task has stopped touching it (std::atomic's default ordering makes
+// its writes visible).
 enum InstallState : uint8_t { INSTALL_IDLE, INSTALL_BUSY, INSTALL_DONE };
-volatile InstallState installState = INSTALL_IDLE;
-volatile bool installCancel = false;
+std::atomic<InstallState> installState{INSTALL_IDLE};
+std::atomic<bool> installCancel{false};
 const BootloadImage* installImage = nullptr;
 TaskHandle_t installTaskHandle = nullptr;
 
@@ -917,7 +977,7 @@ void bootloadInstallTask(void*) {
       // waiting on the target, so don't hammer it.
       vTaskDelay(pdMS_TO_TICKS(faderUpdater.stage() == faderbuddy::UpdateStage::WRITE ? 1 : 5));
     }
-    __atomic_store_n(&installState, INSTALL_DONE, __ATOMIC_RELEASE);
+    installState = INSTALL_DONE;
   }
 }
 
@@ -929,10 +989,10 @@ void startBootloadStreamTask() {
 // mid-install fails its next transaction on the Wire timeout, so this is quick
 // even then; the wait is only a backstop.
 void stopBootloadStream() {
-  if (__atomic_load_n(&installState, __ATOMIC_ACQUIRE) == INSTALL_BUSY) {
+  if (installState == INSTALL_BUSY) {
     installCancel = true;
     uint32_t start = millis();
-    while (__atomic_load_n(&installState, __ATOMIC_ACQUIRE) == INSTALL_BUSY && millis() - start < 3000) {
+    while (installState == INSTALL_BUSY && millis() - start < 3000) {
       delay(1);
     }
   }
@@ -989,14 +1049,15 @@ BootloadResult stepBootload(const BootloadImage& img) {
     Serial.printf("Installing FW_VERSION=%u over the I2C bootloader...\n", img.fwVersion);
     installImage = &img;
     installCancel = false;
-    __atomic_store_n(&installState, INSTALL_BUSY, __ATOMIC_RELEASE);
+    installProgress.reset();
+    installState = INSTALL_BUSY;
     xTaskNotifyGive(installTaskHandle);
     return BOOTLOAD_RUNNING;
   }
 
-  testTracking.bootloadPageIndex = faderUpdater.pages_written();
+  testTracking.bootloadPageIndex = installProgress.pagesWritten;
 
-  if (__atomic_load_n(&installState, __ATOMIC_ACQUIRE) == INSTALL_BUSY) {
+  if (installState == INSTALL_BUSY) {
     // Overall watchdog for the whole sequence (generous margin over the
     // hardware-validated ~few-second full update).
     if (millis() - testTracking.bootloadStartTime > 20000) {
@@ -2107,6 +2168,8 @@ void handleTestStateMachine(bool presencePressed, float v0, float i0, float v1, 
 // ============================================================================
 
 void loop() {
+  faderPlatform.printQueued();
+
   // Left button (active low): press-and-hold toggles dummy mode.
   bool buttonPressed = (digitalRead(PIN_BUTTON_LEFT) == LOW);
   if (buttonPressed && !lastButtonPressed) {

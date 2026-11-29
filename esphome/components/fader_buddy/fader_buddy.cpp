@@ -37,13 +37,7 @@ void EsphomePlatform::log(::faderbuddy::LogLevel level, const char *format, va_l
   esp_log_vprintf_(esphome_level, TAG, __LINE__, format, args);
 }
 
-FaderBuddy::FaderBuddy()
-    : PollingComponent(),
-      i2c::I2CDevice(),
-      FaderBuddyHostAdapters(this),
-      ::faderbuddy::FaderBuddy(host_transport_, host_platform_) {
-  this->set_listener(this);
-}
+FaderBuddy::FaderBuddy() { fader_.set_listener(this); }
 
 void FaderBuddy::setup() {
   ESP_LOGCONFIG(TAG, "Setting up FaderBuddy (component %s) at 0x%02X...", FADER_BUDDY_COMPONENT_VERSION,
@@ -52,9 +46,9 @@ void FaderBuddy::setup() {
 #ifdef USE_UPDATE
   // Take the latest version from the packaged image's FW_VERSION footer rather
   // than from codegen, so there's only one source for it.
-  if (this->update_entity_ != nullptr && this->has_firmware_image()) {
+  if (this->update_entity_ != nullptr && fader_.has_firmware_image()) {
     char buf[16];
-    uint16_t v = this->get_packaged_firmware_version();
+    uint16_t v = fader_.get_packaged_firmware_version();
     snprintf(buf, sizeof(buf), "%d.%d", v >> 8, v & 0xFF);
     this->update_entity_->set_latest_version(buf);
     this->update_entity_->set_title("FaderBuddy fader firmware");
@@ -68,25 +62,20 @@ void FaderBuddy::setup() {
     high_freq_.start();
   }
 
-  // A fader that doesn't answer is not marked failed: ESPHome would stop
-  // calling update() and loop(), which ends both the re-probing and any
-  // firmware update that could recover a wedged fader. Only an incompatible
-  // protocol, which needs a UPDI reflash, fails the component (see
-  // on_status_changed()).
-  this->begin();
+  fader_.begin();
 }
 
 // PollingComponent drives update() from the scheduler, not from here, so this
 // costs nothing when no update is running.
 void FaderBuddy::loop() {
-  ::faderbuddy::FaderBuddy::loop();
+  fader_.loop();
   if (update_pending_ && !s_update_in_progress) {
     update_pending_ = false;
-    start_update_();
+    start_update_(update_pending_force_);
   }
 }
 
-void FaderBuddy::update() { this->poll(); }
+void FaderBuddy::update() { fader_.poll(); }
 
 void FaderBuddy::dump_config() {
   LOG_I2C_DEVICE(this);
@@ -96,14 +85,14 @@ void FaderBuddy::dump_config() {
 
   ESP_LOGCONFIG(TAG, "  Component Version: %s", FADER_BUDDY_COMPONENT_VERSION);
   ESP_LOGCONFIG(TAG, "  Host Library Version: %s", FADER_BUDDY_HOSTLIB_VERSION);
-  if (this->is_awaiting_device()) {
+  if (fader_.is_awaiting_device()) {
     ESP_LOGW(TAG, "  Not responding - re-probing");
   }
   ESP_LOGCONFIG(TAG, "  Status: %s", this->status_text_().c_str());
-  if (this->has_firmware_image()) {
-    uint16_t v = this->get_packaged_firmware_version();
+  if (fader_.has_firmware_image()) {
+    uint16_t v = fader_.get_packaged_firmware_version();
     ESP_LOGCONFIG(TAG, "  Packaged Firmware: %d.%d (%u bytes)", v >> 8, v & 0xFF,
-                  (unsigned) this->get_packaged_firmware_length());
+                  (unsigned) fader_.get_packaged_firmware_length());
   }
 
   std::string serial = this->get_serial_number();
@@ -129,8 +118,10 @@ void FaderBuddy::on_serial_number(const char *serial) {
 void FaderBuddy::on_status_changed() {
   this->publish_firmware_state_();
   // ESPHome never calls loop() or update() on a failed component, which is
-  // right for a fader whose protocol is too old to talk to at all.
-  if (this->is_incompatible() && !this->is_failed()) {
+  // right for a fader whose protocol is too old to talk to at all - but only
+  // for that. A fader that merely isn't answering stays live, so the library
+  // keeps re-probing it and an update can still recover it.
+  if (fader_.is_incompatible() && !this->is_failed()) {
     this->mark_failed();
   }
 }
@@ -164,61 +155,68 @@ void FaderBuddy::on_firmware_update_progress(const char *label, uint8_t percent)
 #endif
 }
 
-void FaderBuddy::on_update_attempt_finished_(bool success, const char *error) {
-  if (holds_bus_) {
+void FaderBuddy::on_firmware_update_result(bool success, const char *error) {
+  // Only the attempt this fader started frees the bus. The library also
+  // reports "already in progress" for a second request mid-update, and that
+  // one must leave the bus held.
+  bool attempt_finished = holds_bus_ && !fader_.firmware_update_in_progress();
+  if (attempt_finished) {
     holds_bus_ = false;
     s_update_in_progress = false;
+    if (!success) {
+      // The library has already republished the fader's state after the
+      // attempt. The update entity has no error field, so only the status
+      // sensor can show why it failed.
+      publish_status_(status_text_() + " - update failed: " + error);
+    }
   }
-  if (!success) {
-    // The library has already republished the fader's state after the
-    // attempt. The update entity has no error field, so only the status sensor
-    // can show why it failed.
-    publish_status_(status_text_() + " - update failed: " + error);
-  }
+  on_firmware_update_result_->trigger(success, std::string(error));
 }
 
 // --- Firmware update, serialized across faders ---
 
-void FaderBuddy::update_firmware() {
-  if (this->reject_update_request_()) {
-    return;
-  }
+void FaderBuddy::update_firmware(bool force) {
   if (update_pending_) {
     // The waiting request will report the result.
     ESP_LOGD(TAG, "update_firmware: already pending");
     return;
   }
   // Wait for the bus rather than refuse: Home Assistant's "update all" asks
-  // for every fader at once, so this is the normal case. loop() starts it.
+  // for every fader at once, so this is the normal case. loop() starts it. A
+  // request the library refuses (no image, an incompatible fader) is refused
+  // on its turn.
   if (s_update_in_progress) {
     ESP_LOGI(TAG, "update_firmware: another fader is updating, pending");
     update_pending_ = true;
+    update_pending_force_ = force;
     publish_firmware_state_();
     return;
   }
-  start_update_();
+  start_update_(force);
 }
 
-void FaderBuddy::start_update_() {
+void FaderBuddy::start_update_(bool force) {
   // Claim the bus before the first tick, so a second request landing later in
-  // the same loop iteration waits rather than interleaves.
+  // the same loop iteration waits rather than interleaves. A request the
+  // library refuses reports its result from inside this call, which frees the
+  // bus again.
   s_update_in_progress = true;
   holds_bus_ = true;
-  this->begin_update_();
+  fader_.update_firmware(force);
 }
 
 // --- Status text and the update entity ---
 
 std::string FaderBuddy::firmware_version_string_() const {
-  if (this->is_awaiting_device()) {
+  if (fader_.is_awaiting_device()) {
     return "0.0+unreachable";
   }
-  if (this->is_bootloader_resident()) {
+  if (fader_.is_bootloader_resident()) {
     return "0.0+bootloader";
   }
   // Flag a fader that can't be updated over I2C here as well as in the status
   // text, since the update entity is where a user will look first.
-  const char *suffix = this->bootloader_entry_supported() ? "" : "+updi-required";
+  const char *suffix = ::faderbuddy::fw_supports_bootloader_entry(this->get_firmware_version()) ? "" : "+updi-required";
   char version[8];
   // FW_VERSION_NONE formats as "1.0": no version register means 1.0 or older.
   ::faderbuddy::format_fw_version(this->get_firmware_version(), version, sizeof(version));
@@ -227,22 +225,22 @@ std::string FaderBuddy::firmware_version_string_() const {
 
 std::string FaderBuddy::status_text_() const {
   std::string text = firmware_status_text_();
-  switch (this->get_calibration_status()) {
-    case CALIBRATION_UNKNOWN:
+  switch (fader_.get_calibration_status()) {
+    case ::faderbuddy::FaderBuddy::CALIBRATION_UNKNOWN:
       break;
-    case CALIBRATION_NEEDED:
+    case ::faderbuddy::FaderBuddy::CALIBRATION_NEEDED:
       text += " - motor not calibrated, run Self Calibration";
       break;
-    case CALIBRATION_RUNNING:
+    case ::faderbuddy::FaderBuddy::CALIBRATION_RUNNING:
       text += " - calibrating";
       break;
-    case CALIBRATION_SUCCEEDED:
+    case ::faderbuddy::FaderBuddy::CALIBRATION_SUCCEEDED:
       text += " - calibration succeeded";
       break;
-    case CALIBRATION_MOTOR_DEFAULTS:
+    case ::faderbuddy::FaderBuddy::CALIBRATION_MOTOR_DEFAULTS:
       text += " - calibration incomplete: motor measurement failed, using default motor tuning";
       break;
-    case CALIBRATION_FAILED:
+    case ::faderbuddy::FaderBuddy::CALIBRATION_FAILED:
       text += " - calibration failed: no fader travel detected, check motor and potentiometer wiring";
       break;
   }
@@ -252,10 +250,10 @@ std::string FaderBuddy::status_text_() const {
 // Human-readable firmware version, for the status text sensor. Also says
 // whether an update is available, or why it can't be installed over I2C.
 std::string FaderBuddy::firmware_status_text_() const {
-  if (this->is_awaiting_device()) {
+  if (fader_.is_awaiting_device()) {
     return "Not responding";
   }
-  if (this->is_bootloader_resident()) {
+  if (fader_.is_bootloader_resident()) {
     return "Bootloader - no application installed";
   }
 
@@ -269,17 +267,16 @@ std::string FaderBuddy::firmware_status_text_() const {
     text = std::string("Firmware ") + buf;
   }
 
-  if (!this->has_firmware_image()) {
-    return text;  // no packaged image, so no update to mention
-  }
   char packaged[8];
-  ::faderbuddy::format_fw_version(this->get_packaged_firmware_version(), packaged, sizeof(packaged));
-
-  if (!this->bootloader_entry_supported()) {
-    return text + " - cannot update to " + packaged + " over I2C, needs a one-time UPDI reflash";
-  }
-  if (this->firmware_update_offered()) {
-    return text + " - update to " + packaged + " available";
+  ::faderbuddy::format_fw_version(fader_.get_packaged_firmware_version(), packaged, sizeof(packaged));
+  switch (fader_.firmware_update_status()) {
+    case ::faderbuddy::FaderBuddy::UpdateStatus::NO_IMAGE:  // no packaged image, so no update to mention
+    case ::faderbuddy::FaderBuddy::UpdateStatus::UP_TO_DATE:
+      return text;
+    case ::faderbuddy::FaderBuddy::UpdateStatus::AVAILABLE:
+      return text + " - update to " + packaged + " available";
+    case ::faderbuddy::FaderBuddy::UpdateStatus::UPDI_REQUIRED:
+      return text + " - cannot update to " + packaged + " over I2C, needs a one-time UPDI reflash";
   }
   return text;
 }
@@ -307,7 +304,11 @@ void FaderBuddy::publish_firmware_state_() {
   publish_status_(status_text_());
 #ifdef USE_UPDATE
   if (this->update_entity_ != nullptr) {
-    this->update_entity_->publish_versions(firmware_version_string_(), this->firmware_update_offered());
+    // UPDI_REQUIRED still shows as out of date, so the user sees it needs attention.
+    auto status = fader_.firmware_update_status();
+    bool out_of_date = status == ::faderbuddy::FaderBuddy::UpdateStatus::AVAILABLE ||
+                       status == ::faderbuddy::FaderBuddy::UpdateStatus::UPDI_REQUIRED;
+    this->update_entity_->publish_versions(firmware_version_string_(), out_of_date);
   }
 #endif
 }

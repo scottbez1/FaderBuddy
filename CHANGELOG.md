@@ -153,6 +153,13 @@ layer-addressed registers.
   the firmware update sequence. No configuration, entity or automation
   changes. A few log lines are worded differently, and the startup log now
   reports the host library version alongside the component version.
+- **Breaking (lambda API only):** `firmware_update_available()` and
+  `start_firmware_update(force)` are replaced by `firmware_update_status()`
+  (`NO_IMAGE`, `UP_TO_DATE`, `AVAILABLE`, `UPDI_REQUIRED`) and
+  `update_firmware(force)`. Every request now asks the fader over I2C rather
+  than deciding from cached state, and always ends in exactly one
+  `on_firmware_update_result`: installing when already up to date is a
+  success, where it used to report nothing.
 
 ### 0.6.0
 

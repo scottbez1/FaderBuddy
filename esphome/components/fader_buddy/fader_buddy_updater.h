@@ -14,6 +14,13 @@
  */
 
 /*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 ci/util/sync_shared_files.py --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: hostLib/src/fader_buddy_updater.h
+ */
+
+/*
  * Installs an application image through the I2C bootloader - the one copy of
  * the update sequence, shared by every host. See ABOUT_I2C_BOOTLOADER.md.
  *
@@ -176,7 +183,7 @@ class FirmwareUpdater {
   uint32_t deadline_{0};
   uint32_t started_at_{0};
   uint32_t next_page_{0};
-  volatile uint32_t pages_written_{0};
+  uint32_t pages_written_{0};
   uint32_t pages_total_{0};
 };
 

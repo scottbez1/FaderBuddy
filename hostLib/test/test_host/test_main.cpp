@@ -66,7 +66,6 @@ static void test_begin_reads_identity_and_resets_layer() {
   TEST_ASSERT_EQUAL_STRING("A0A1A2A3A4A5A6A7A8A9", events->serial.c_str());
   TEST_ASSERT_EQUAL_HEX16(0x0105, fb->get_firmware_version());
   TEST_ASSERT_TRUE(fb->speed_supported());
-  TEST_ASSERT_TRUE(fb->bootloader_entry_supported());
   TEST_ASSERT_EQUAL_UINT8(0, fader->active_layer);
   // motor_cal byte 0 is 0: never characterised.
   TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_NEEDED, fb->get_calibration_status());
@@ -206,7 +205,7 @@ static void test_incompatible_protocol() {
   fb->update_firmware();
   TEST_ASSERT_EQUAL(1, (int) events->results.size());
   TEST_ASSERT_FALSE(events->results[0].first);
-  TEST_ASSERT_EQUAL_STRING("UPDI reflash required", events->results[0].second.c_str());
+  TEST_ASSERT_EQUAL_STRING("FW too old; UPDI reflash required", events->results[0].second.c_str());
 }
 
 static void test_update_firmware_end_to_end() {
@@ -214,15 +213,14 @@ static void test_update_firmware_end_to_end() {
   auto img = make_image(0x0105);
   fb->set_firmware_image(img.data(), img.size(), image_crc16(img.data(), img.size()), 0x0105);
   fb->begin();
-  TEST_ASSERT_TRUE(fb->firmware_update_offered());
-  TEST_ASSERT_TRUE(fb->firmware_update_available());
-  fb->start_firmware_update();
+  TEST_ASSERT_EQUAL((int) FaderBuddy::UpdateStatus::AVAILABLE, (int) fb->firmware_update_status());
+  fb->update_firmware();
   TEST_ASSERT_TRUE(fb->firmware_update_in_progress());
   run_loop_until_idle();
   TEST_ASSERT_EQUAL(1, (int) events->results.size());
   TEST_ASSERT_TRUE_MESSAGE(events->results[0].first, events->results[0].second.c_str());
   TEST_ASSERT_EQUAL_HEX16(0x0105, fb->get_firmware_version());
-  TEST_ASSERT_FALSE(fb->firmware_update_available());
+  TEST_ASSERT_EQUAL((int) FaderBuddy::UpdateStatus::UP_TO_DATE, (int) fb->firmware_update_status());
   // Stage labels, in the order the ESPHome component published them.
   std::vector<std::string> expected = {"waiting for fader", "entering bootloader", "erasing", "verifying",
                                        "verifying", "starting app"};
@@ -243,7 +241,7 @@ static void test_update_recovers_fader_found_in_bootloader() {
   fb->begin();
   TEST_ASSERT_TRUE(fb->is_bootloader_resident());
   TEST_ASSERT_EQUAL_STRING("", fb->get_serial_number());
-  TEST_ASSERT_TRUE(fb->firmware_update_available());
+  TEST_ASSERT_EQUAL((int) FaderBuddy::UpdateStatus::AVAILABLE, (int) fb->firmware_update_status());
   fb->update_firmware();
   run_loop_until_idle();
   TEST_ASSERT_TRUE(events->results.back().first);
@@ -256,16 +254,19 @@ static void test_update_when_current_is_a_noop_success() {
   auto img = make_image(0x0105);
   fb->set_firmware_image(img.data(), img.size(), image_crc16(img.data(), img.size()), 0x0105);
   fb->begin();
-  // start_firmware_update() rejects it from cached state, with no result...
-  fb->start_firmware_update();
-  TEST_ASSERT_FALSE(fb->firmware_update_in_progress());
-  TEST_ASSERT_EQUAL(0, (int) events->results.size());
-  // ...update_firmware() asks the fader, and reports success.
+  TEST_ASSERT_EQUAL((int) FaderBuddy::UpdateStatus::UP_TO_DATE, (int) fb->firmware_update_status());
+  // Asks the fader, and reports success without touching flash...
   fb->update_firmware();
   run_loop_until_idle();
   TEST_ASSERT_EQUAL(1, (int) events->results.size());
   TEST_ASSERT_TRUE(events->results[0].first);
   TEST_ASSERT_EQUAL(0, fader->erase_count);
+  // ...unless forced, which reinstalls.
+  fb->update_firmware(true);
+  run_loop_until_idle();
+  TEST_ASSERT_EQUAL(2, (int) events->results.size());
+  TEST_ASSERT_TRUE(events->results[1].first);
+  TEST_ASSERT_EQUAL(1, fader->erase_count);
 }
 
 static void test_update_waits_for_touch_then_gives_up() {
@@ -288,14 +289,15 @@ static void test_update_rejected_for_old_firmware() {
   auto img = make_image(0x0105);
   fb->set_firmware_image(img.data(), img.size(), image_crc16(img.data(), img.size()), 0x0105);
   fb->begin();
-  TEST_ASSERT_TRUE(fb->firmware_update_offered());
-  TEST_ASSERT_FALSE(fb->firmware_update_possible());
-  fb->start_firmware_update();
-  TEST_ASSERT_EQUAL_STRING("UPDI reflash required", events->results.back().second.c_str());
-  // forced: goes to the wire, which refuses too.
-  fb->start_firmware_update(true);
+  TEST_ASSERT_EQUAL((int) FaderBuddy::UpdateStatus::UPDI_REQUIRED, (int) fb->firmware_update_status());
+  // Goes to the wire, which refuses, forced or not.
+  fb->update_firmware();
   run_loop_until_idle();
-  TEST_ASSERT_EQUAL_STRING("firmware predates bootloader entry", events->results.back().second.c_str());
+  TEST_ASSERT_EQUAL_STRING("FW too old; UPDI reflash required", events->results.back().second.c_str());
+  fb->update_firmware(true);
+  run_loop_until_idle();
+  TEST_ASSERT_EQUAL_STRING("FW too old; UPDI reflash required", events->results.back().second.c_str());
+  TEST_ASSERT_EQUAL(0, fader->erase_count);
 }
 
 static void test_failed_update_reprobes_and_reports_bootloader() {
@@ -310,7 +312,7 @@ static void test_failed_update_reprobes_and_reports_bootloader() {
   TEST_ASSERT_FALSE(events->results.back().first);
   TEST_ASSERT_TRUE(events->results.back().second.find("CRC mismatch") == 0);
   TEST_ASSERT_TRUE(fb->is_bootloader_resident());
-  TEST_ASSERT_TRUE(fb->firmware_update_available());
+  TEST_ASSERT_EQUAL((int) FaderBuddy::UpdateStatus::AVAILABLE, (int) fb->firmware_update_status());
 }
 
 static void test_second_request_while_updating_is_rejected() {

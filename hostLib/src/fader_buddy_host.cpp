@@ -13,6 +13,13 @@
  * limitations under the License.
  */
 
+/*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 ci/util/sync_shared_files.py --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: hostLib/src/fader_buddy_host.cpp
+ */
+
 #include "fader_buddy_host.h"
 
 #include <stdio.h>
@@ -45,6 +52,10 @@ static const uint32_t RETRY_PROBE_MAX_MS = 30000;
 
 // How long an update waits for the user to let go of the fader.
 static const uint32_t UPDATE_TOUCH_WAIT_MS = 5000;
+
+// Retries for application register writes (moves, layers, haptics).
+static const uint8_t APP_WRITE_ATTEMPTS = 3;
+static const uint32_t APP_WRITE_RETRY_MS = 1;
 
 FaderBuddy::FaderBuddy(Transport &transport, Platform &platform)
     : device_(transport, platform), platform_(platform), updater_(device_, this) {}
@@ -402,21 +413,12 @@ bool FaderBuddy::read_sensor_data_() {
 
 // --- Layers and movement ---
 
-bool FaderBuddy::write_with_retry_(const uint8_t *data, size_t len, uint8_t retries) {
-  if (device_.write(data, len, retries, 1)) {
-    return true;
-  }
-  FB_LOGE("I2C write failed after %d attempts", retries);
-  return false;
-}
-
 void FaderBuddy::set_active_layer(uint8_t layer_index) {
   if (layer_index >= NUM_LAYERS) {
     FB_LOGE("Invalid layer index: %d", layer_index);
     return;
   }
-  uint8_t buffer[] = {REG_ACTIVE_LAYER, layer_index};
-  if (write_with_retry_(buffer, sizeof(buffer))) {
+  if (device_.write_active_layer(layer_index, APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS)) {
     FB_LOGI("Set active layer to %d", layer_index);
   } else {
     FB_LOGE("Failed to set active layer %d", layer_index);
@@ -464,9 +466,10 @@ void FaderBuddy::remote_move_to(uint8_t position, uint8_t layer, uint8_t speed) 
   // any slower move it would silently re-apply that old limit. Firmware
   // predating the byte ignores a 4-byte write entirely, so that case (where
   // speed was forced to LAYER_SPEED_FULL above) still sends 3.
-  uint8_t buffer[] = {REG_LAYER_TARGET, layer, hw_position, speed};
-  size_t len = speed_supported_ ? 4 : 3;
-  if (write_with_retry_(buffer, len)) {
+  bool ok = speed_supported_
+                ? device_.write_layer_target(layer, hw_position, speed, APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS)
+                : device_.write_layer_target(layer, hw_position, APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS);
+  if (ok) {
     FB_LOGD("Set layer %d target to %d (user position) at speed %d", layer, position, speed);
   } else {
     FB_LOGE("Failed to write layer %d target", layer);
@@ -488,9 +491,8 @@ uint8_t FaderBuddy::get_position(uint8_t layer) const {
 
 void FaderBuddy::send_layer_haptic_config_(uint8_t layer, uint8_t mode, uint8_t detent_count,
                                            uint8_t detent_strength) {
-  uint16_t config = encode_haptic_config(mode, detent_count, detent_strength);
-  uint8_t buffer[] = {REG_LAYER_HAPTIC_CONFIG, layer, (uint8_t) (config >> 8), (uint8_t) (config & 0xFF)};
-  if (!write_with_retry_(buffer, sizeof(buffer))) {
+  if (!device_.write_layer_haptic_config(layer, mode, detent_count, detent_strength, APP_WRITE_ATTEMPTS,
+                                         APP_WRITE_RETRY_MS)) {
     FB_LOGE("Failed to write layer haptic config for layer %d", layer);
   }
 }
@@ -542,8 +544,7 @@ uint8_t FaderBuddy::get_layer_default_speed(uint8_t layer) const {
 }
 
 void FaderBuddy::run_self_calibration() {
-  uint8_t buffer = REG_SELF_CAL;
-  if (!write_with_retry_(&buffer, 1)) {
+  if (!device_.self_calibrate(APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS)) {
     FB_LOGE("Failed to write self-calibration command");
   }
 }
@@ -558,68 +559,26 @@ void FaderBuddy::set_firmware_image(const uint8_t *image, uint32_t length, uint1
   firmware_.fw_version = fw_version;
 }
 
-// Firmware older than FW_VERSION_BOOTLOADER_ENTRY ignores REG_ENTER_BOOTLOADER,
-// and has no bootloader installed anyway (that takes a fuse write), so it can
-// only be updated over UPDI.
-bool FaderBuddy::bootloader_entry_supported() const {
-  if (awaiting_device_ || bootloader_resident_) {
-    // No version was read. Callers check for these states themselves; an
-    // update is worth attempting in both.
-    return false;
-  }
-  return fw_supports_bootloader_entry(firmware_version_);
-}
-
-bool FaderBuddy::firmware_update_offered() const {
+FaderBuddy::UpdateStatus FaderBuddy::firmware_update_status() const {
   if (!has_firmware_image()) {
-    return false;
+    return UpdateStatus::NO_IMAGE;
+  }
+  if (incompatible_) {
+    return UpdateStatus::UPDI_REQUIRED;
   }
   if (awaiting_device_ || bootloader_resident_) {
     // No version to compare against, but installing an update is how a fader
     // that is wedged or stuck mid-flash gets recovered, so offer it. If the
     // fader is actually missing, the update's probe reports that.
-    return true;
+    return UpdateStatus::AVAILABLE;
   }
-  return firmware_version_ != firmware_.fw_version;
-}
-
-bool FaderBuddy::firmware_update_possible() const {
-  if (!has_firmware_image()) {
-    return false;
+  if (firmware_version_ == firmware_.fw_version) {
+    return UpdateStatus::UP_TO_DATE;
   }
-  return awaiting_device_ || bootloader_resident_ || bootloader_entry_supported();
-}
-
-bool FaderBuddy::firmware_update_available() const {
-  return firmware_update_possible() && firmware_update_offered();
-}
-
-// Install gets pressed speculatively, so handle the common no-op case from
-// cached state, before taking the bus. force skips these checks.
-void FaderBuddy::start_firmware_update(bool force) {
-  if (!has_firmware_image()) {
-    FB_LOGW("Firmware update: no firmware configured for this fader, ignoring request");
-    notify_update_result_(false, "no firmware_image configured");
-    return;
-  }
-  if (!force) {
-    if (!firmware_update_possible()) {
-      FB_LOGE("Firmware update: this fader's firmware predates I2C bootloader entry "
-              "(needs >= v%u.%u); a one-time UPDI reflash is required - see "
-              "ABOUT_I2C_BOOTLOADER.md. Ignoring request",
-              FW_VERSION_BOOTLOADER_ENTRY >> 8, FW_VERSION_BOOTLOADER_ENTRY & 0xFF);
-      notify_status_changed_();
-      notify_update_result_(false, "UPDI reflash required");
-      return;
-    }
-    if (!firmware_update_offered()) {
-      FB_LOGI("Firmware update: already at v%u.%u, nothing to install. Ignoring request", firmware_version_ >> 8,
-              firmware_version_ & 0xFF);
-      notify_status_changed_();
-      return;
-    }
-  }
-  update_firmware();
+  // Firmware older than FW_VERSION_BOOTLOADER_ENTRY ignores
+  // REG_ENTER_BOOTLOADER, and has no bootloader installed anyway (that takes a
+  // fuse write), so it can only be updated over UPDI.
+  return fw_supports_bootloader_entry(firmware_version_) ? UpdateStatus::AVAILABLE : UpdateStatus::UPDI_REQUIRED;
 }
 
 void FaderBuddy::refresh_firmware_state() {
@@ -636,11 +595,15 @@ void FaderBuddy::refresh_firmware_state() {
   read_firmware_version_();
 }
 
-bool FaderBuddy::reject_update_request_() {
+// Starting an update is just a state transition - the transfer runs a slice at
+// a time from loop(). Only what makes an update impossible to run is rejected
+// here; whether the fader needs it, or can take it, is the FirmwareUpdater's
+// call, made against the fader itself rather than cached state.
+void FaderBuddy::update_firmware(bool force) {
   if (!has_firmware_image()) {
     FB_LOGE("update_firmware: no firmware_image configured");
     notify_update_result_(false, "no firmware_image configured");
-    return true;
+    return;
   }
   // An incompatible fader is never polled or looped, so an update started here
   // would never advance.
@@ -648,28 +611,16 @@ bool FaderBuddy::reject_update_request_() {
     FB_LOGE("update_firmware: this fader failed to initialize; a one-time UPDI reflash is required - see "
             "ABOUT_I2C_BOOTLOADER.md");
     notify_status_changed_();
-    notify_update_result_(false, "UPDI reflash required");
-    return true;
+    notify_update_result_(false, "FW too old; UPDI reflash required");
+    return;
   }
   if (update_phase_ != UPDATE_PHASE_IDLE) {
     FB_LOGW("update_firmware: this fader is already updating, skipping");
     notify_update_result_(false, "update already in progress");
-    return true;
-  }
-  return false;
-}
-
-// Starting an update is just a state transition - the transfer runs a slice at
-// a time from loop(). Everything here is decided up front, so a rejected
-// request costs nothing and reports immediately.
-void FaderBuddy::update_firmware() {
-  if (reject_update_request_()) {
     return;
   }
-  begin_update_();
-}
 
-void FaderBuddy::begin_update_() {
+  update_force_ = force;
   update_progress_pct_ = 0xFF;
   // Don't interrupt the user: first wait (bounded) for the fader to go idle.
   update_phase_ = UPDATE_PHASE_WAIT_TOUCH_IDLE;
@@ -695,7 +646,7 @@ void FaderBuddy::update_tick_() {
       }
       FirmwareUpdater::Options options;
       // An "ensure up to date" automation must not see an error, or reflash.
-      options.skip_if_current = true;
+      options.skip_if_current = !update_force_;
       update_phase_ = UPDATE_PHASE_RUNNING;
       updater_.start(firmware_, options);
       if (!updater_.running()) {
@@ -717,7 +668,6 @@ void FaderBuddy::update_tick_() {
         // Not a failure: the fader is where the config wants it.
         update_phase_ = UPDATE_PHASE_IDLE;
         read_firmware_version_();
-        on_update_attempt_finished_(true, "");
         notify_update_result_(true, "");
         return;
       }
@@ -784,14 +734,13 @@ void FaderBuddy::finish_update_(bool ok, const char *error) {
 
   if (ok) {
     FB_LOGI("update_firmware: success, now at v%u.%u", firmware_.fw_version >> 8, firmware_.fw_version & 0xFF);
-    // Re-read rather than assume, so firmware_update_available() is right
+    // Re-read rather than assume, so firmware_update_status() is right
     // without a reboot.
     bootloader_resident_ = false;
     read_firmware_version_();
     // A fader that was in its bootloader at startup never had its serial read
     // - REG_SERIAL is an app register. Now there's an app again.
     read_serial_number_();
-    on_update_attempt_finished_(true, "");
     notify_update_result_(true, "");
     return;
   }
@@ -810,13 +759,11 @@ void FaderBuddy::finish_update_(bool ok, const char *error) {
     bootloader_resident_ = false;
     start_awaiting_device_();
     notify_status_changed_();
-    on_update_attempt_finished_(false, reason);
     notify_update_result_(false, reason);
     return;
   }
   bootloader_resident_ = (probe == BL_VERSION_MARKER);
   read_firmware_version_();
-  on_update_attempt_finished_(false, reason);
   notify_update_result_(false, reason);
 }
 

@@ -13,21 +13,20 @@
  * limitations under the License.
  */
 
+/*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 ci/util/sync_shared_files.py --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: hostLib/src/fader_buddy_protocol.cpp
+ */
+
 #include "fader_buddy_protocol.h"
 
 #include <stdio.h>
 
 #include "bootloader_protocol.h"
-#include "fader_buddy_platform.h"
 
 namespace faderbuddy {
-
-void logf(Platform &platform, LogLevel level, const char *format, ...) {
-  va_list args;
-  va_start(args, format);
-  platform.log(level, format, args);
-  va_end(args);
-}
 
 FaderState decode_state(uint32_t raw) {
   FaderState s;
