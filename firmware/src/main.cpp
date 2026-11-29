@@ -163,7 +163,7 @@ int16_t target_adc = 512;
 uint8_t current_register = REG_VERSION;  // Track which register was last accessed
 
 // Haptic configuration storage
-uint32_t haptic_config = 0;  // Bit-packed haptic configuration register (currently active layer's config)
+uint16_t haptic_config = 0;  // Bit-packed haptic configuration register (currently active layer's config)
 
 // Layer state storage (27 bytes total) - Protocol v5+
 uint16_t layer_haptic_configs[8];      // 16 bytes - 16-bit haptic config per layer
@@ -711,6 +711,13 @@ int16_t get_strength_max_pwm(uint8_t strength) {
   return HAPTIC_MIN_PWM + (strength * (MOVE_MAX_DUTY - HAPTIC_MIN_PWM)) / 7;
 }
 
+// A 0-255 position (LAYER_TARGET, haptic range) in ADC counts across the
+// calibrated span. Out of line on purpose: it is a 32-bit multiply and divide,
+// and inlined at each of its call sites it costs flash the app doesn't have.
+__attribute__((noinline)) uint16_t position_to_adc(uint8_t pos) {
+  return BOUNDED_LERP_UINT16(pos, 0, 255, input_calib_min, input_calib_max);
+}
+
 // The detent the haptics pull toward, in ADC units.
 // detent_count: number of detents (1-10), spaced evenly from lo to hi inclusive
 // lo, hi: the active layer's haptic range in ADC units (lo < hi)
@@ -792,10 +799,7 @@ void begin_remote_move() {
 // Apply layer change and start movement to new layer's restore position
 void apply_layer_change(uint8_t new_layer) {
   // Start movement to new layer's restore position
-  target_adc = BOUNDED_LERP_UINT16(
-    layer_restore_positions[new_layer], 0, 255,
-    input_calib_min, input_calib_max
-  );
+  target_adc = position_to_adc(layer_restore_positions[new_layer]);
   apply_move_speed(layer_speeds[new_layer]);
   begin_remote_move();
 
@@ -817,7 +821,7 @@ void write_layer_target(uint8_t layer, uint8_t target) {
     Mode mode = get_mode();
     if (mode == MODE_INPUT_IDLE || mode == MODE_REMOTE_MOVEMENT_IN_PROGRESS) {
       layer_restore_positions[layer] = target;
-      target_adc = BOUNDED_LERP_UINT16(target, 0, 255, input_calib_min, input_calib_max);
+      target_adc = position_to_adc(target);
       apply_move_speed(layer_speeds[layer]);
       begin_remote_move();
     }
@@ -1121,8 +1125,8 @@ void motor_update() {
 
         // The layer's haptic range in ADC units. Mapped every tick rather than
         // when the config is written, so it follows a recalibration.
-        uint16_t lo = BOUNDED_LERP_UINT16(layer_haptic_start[active_layer], 0, 255, input_calib_min, input_calib_max);
-        uint16_t hi = BOUNDED_LERP_UINT16(layer_haptic_end[active_layer], 0, 255, input_calib_min, input_calib_max);
+        uint16_t lo = position_to_adc(layer_haptic_start[active_layer]);
+        uint16_t hi = position_to_adc(layer_haptic_end[active_layer]);
 
         if (haptic_mode == HAPTIC_SMOOTH_WITH_MAGNET_ENDS) {
           // Magnetic endpoints - pull toward the range ends when near, or
@@ -1173,8 +1177,7 @@ void motor_update() {
           // the carriage goes back to where the layer wanted it - re-lerped,
           // since target_adc came from the bounds we have just replaced.
           saveCalibration();
-          target_adc = BOUNDED_LERP_UINT16(layer_restore_positions[active_layer],
-                                           0, 255, input_calib_min, input_calib_max);
+          target_adc = position_to_adc(layer_restore_positions[active_layer]);
           begin_remote_move();
           break;
       }
