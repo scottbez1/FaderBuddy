@@ -175,12 +175,12 @@ void FaderBuddy::probe_and_init_(bool first_attempt) {
   // Send initial haptic configurations to firmware
   for (uint8_t i = 0; i < 8; i++) {
     if (initial_haptic_configs_[i].valid) {
-      ESP_LOGCONFIG(TAG, "Sending initial haptic config for layer %d: mode=%d, detents=%d, strength=%d",
-                    i, initial_haptic_configs_[i].mode, initial_haptic_configs_[i].detent_count,
-                    initial_haptic_configs_[i].detent_strength);
-      send_layer_haptic_config_(i, initial_haptic_configs_[i].mode,
-                                initial_haptic_configs_[i].detent_count,
-                                initial_haptic_configs_[i].detent_strength);
+      const InitialHapticConfig &c = initial_haptic_configs_[i];
+      ESP_LOGCONFIG(TAG, "Sending initial haptic config for layer %d: mode=%d, detents=%d, strength=%d, "
+                         "range=%d-%d, snap=%d/256",
+                    i, c.mode, c.detent_count, c.detent_strength, c.range_start, c.range_end, c.snap);
+      send_layer_haptic_config_(i, c.mode, c.detent_count, c.detent_strength,
+                                c.range_start, c.range_end, c.snap);
     }
   }
   set_active_layer(0);
@@ -272,6 +272,7 @@ void FaderBuddy::read_firmware_version_() {
   if (this->bootloader_resident_) {
     this->firmware_version_ = FW_VERSION_NONE;
     this->speed_supported_ = false;
+    this->haptic_range_supported_ = false;
     ESP_LOGCONFIG(TAG, "Fader status: %s", status_text_().c_str());
     publish_firmware_state_();
     return;
@@ -292,6 +293,8 @@ void FaderBuddy::read_firmware_version_() {
 
   this->speed_supported_ = this->firmware_version_ != FW_VERSION_NONE &&
                            this->firmware_version_ >= FW_VERSION_MOVE_SPEED;
+  this->haptic_range_supported_ = this->firmware_version_ != FW_VERSION_NONE &&
+                                  this->firmware_version_ >= FW_VERSION_HAPTIC_RANGE;
 
   ESP_LOGCONFIG(TAG, "Fader status: %s", status_text_().c_str());
   publish_firmware_state_();
@@ -730,7 +733,10 @@ void FaderBuddy::send_layer_haptic_config_(
     uint8_t layer,
     uint8_t mode,
     uint8_t detent_count,
-    uint8_t detent_strength) {
+    uint8_t detent_strength,
+    uint8_t range_start,
+    uint8_t range_end,
+    uint8_t snap) {
 
   // Build haptic config (16 bits) - Protocol v5 format using constants from i2c_data.h
   uint16_t config = 0;
@@ -738,24 +744,60 @@ void FaderBuddy::send_layer_haptic_config_(
   config |= (detent_count << HAPTIC_DETENT_COUNT_bp) & HAPTIC_DETENT_COUNT_bm;
   config |= (detent_strength << HAPTIC_DETENT_STRENGTH_bp) & HAPTIC_DETENT_STRENGTH_bm;
 
-  // Write to firmware (4 bytes: register + layer + config big-endian)
-  uint8_t buffer[4];
+  // The firmware measures range and snap in hardware positions, from the
+  // position-0 end. Inverted, the host's start is the hardware's end, and a
+  // snap measured from the host's lower detent is measured from the other
+  // side of the gap.
+  if (invert_) {
+    uint8_t start = range_start;
+    range_start = 255 - range_end;
+    range_end = 255 - start;
+    snap = 256 - snap;
+  }
+
+  bool non_default = range_start != HAPTIC_RANGE_START_DEFAULT || range_end != HAPTIC_RANGE_END_DEFAULT ||
+                     snap != HAPTIC_SNAP_CENTER;
+  if (non_default && !haptic_range_supported_) {
+    ESP_LOGW(TAG, "Layer %d sets a haptic range or snap point, but this fader's firmware does not support "
+                  "them; using the full range and centred detents. Update the fader firmware to %d.%d or newer.",
+             layer, FW_VERSION_HAPTIC_RANGE >> 8, FW_VERSION_HAPTIC_RANGE & 0xFF);
+  }
+
+  // Write to firmware: register + layer + config big-endian [+ start, end, snap].
+  // Older firmware ignores the 7-byte form entirely, so send it only where it
+  // is understood - the 4-byte form means full range and a centred snap.
+  uint8_t buffer[7];
   buffer[0] = REG_LAYER_HAPTIC_CONFIG;
   buffer[1] = layer;
   buffer[2] = (config >> 8) & 0xFF;  // High byte
   buffer[3] = config & 0xFF;         // Low byte
+  buffer[4] = range_start;
+  buffer[5] = range_end;
+  buffer[6] = snap;
+  size_t len = haptic_range_supported_ ? 7 : 4;
 
-  if (!write_with_retry_(buffer, 4)) {
+  if (!write_with_retry_(buffer, len)) {
     ESP_LOGE(TAG, "Failed to write layer haptic config for layer %d", layer);
   }
 }
 
 // Store initial haptic config (called only from codegen, before setup)
+// Snap point fraction -> wire units (1/256ths of a gap, 1-255).
+static uint8_t snap_to_wire(float snap_point) {
+  float v = snap_point * 256.0f + 0.5f;
+  if (v < 1.0f) return 1;
+  if (v > 255.0f) return 255;
+  return (uint8_t) v;
+}
+
 void FaderBuddy::store_initial_layer_haptic_config(
     uint8_t layer,
     uint8_t mode,
     uint8_t detent_count,
-    uint8_t detent_strength) {
+    uint8_t detent_strength,
+    uint8_t range_start,
+    uint8_t range_end,
+    float snap_point) {
 
   if (layer > 7) {
     ESP_LOGE(TAG, "Invalid layer index: %d", layer);
@@ -766,6 +808,9 @@ void FaderBuddy::store_initial_layer_haptic_config(
   initial_haptic_configs_[layer].mode = mode;
   initial_haptic_configs_[layer].detent_count = detent_count;
   initial_haptic_configs_[layer].detent_strength = detent_strength;
+  initial_haptic_configs_[layer].range_start = range_start;
+  initial_haptic_configs_[layer].range_end = range_end;
+  initial_haptic_configs_[layer].snap = snap_to_wire(snap_point);
   initial_haptic_configs_[layer].valid = true;
 }
 
@@ -774,16 +819,26 @@ void FaderBuddy::set_layer_haptic_config(
     uint8_t layer,
     uint8_t mode,
     uint8_t detent_count,
-    uint8_t detent_strength) {
+    uint8_t detent_strength,
+    uint8_t range_start,
+    uint8_t range_end,
+    float snap_point) {
 
   if (layer > 7) {
     ESP_LOGE(TAG, "Invalid layer index: %d", layer);
     return;
   }
+  // The firmware rejects the whole write for an empty range, so say why here
+  // rather than leaving the layer silently on its old config.
+  if (range_start >= range_end) {
+    ESP_LOGE(TAG, "Invalid haptic range for layer %d: start %d must be below end %d", layer, range_start, range_end);
+    return;
+  }
 
-  ESP_LOGD(TAG, "Set haptic config for layer %d: mode=%d, detents=%d, strength=%d",
-           layer, mode, detent_count, detent_strength);
-  send_layer_haptic_config_(layer, mode, detent_count, detent_strength);
+  uint8_t snap = snap_to_wire(snap_point);
+  ESP_LOGD(TAG, "Set haptic config for layer %d: mode=%d, detents=%d, strength=%d, range=%d-%d, snap=%d/256",
+           layer, mode, detent_count, detent_strength, range_start, range_end, snap);
+  send_layer_haptic_config_(layer, mode, detent_count, detent_strength, range_start, range_end, snap);
 }
 
 void FaderBuddy::set_layer_value_change_min_interval(uint8_t layer, uint32_t min_interval_ms) {

@@ -22,3 +22,37 @@ fader_buddy:
   - id: fader_buddy_ci
     address: 0x20
     firmware: none
+    layer_haptics:
+      # Light switch: two detents, flipping 30% of the way up from the bottom.
+      - layer: 0
+        mode: detents
+        detent_count: 2
+        detent_strength: 4
+        snap_point: 30%
+      # Magnetic soft stops at a quarter and three quarters of travel.
+      - layer: 1
+        mode: smooth_with_magnets
+        detent_strength: 2
+        range_start: 64
+        range_end: 192
+    # The other half of the light switch: once the fader is past the far snap
+    # point, move the snap point there, so either direction is a 30% throw.
+    on_raw_position_update:
+      - lambda: |-
+          static bool on = false;
+          if (layer != 0) return;
+          if (!on && x > 179) on = true;
+          else if (on && x < 77) on = false;
+          else return;
+          id(fader_buddy_ci).set_layer_haptic_config(0, HAPTIC_DETENTS, 2, 4, 0, 255, on ? 0.7f : 0.3f);
+    # Exercises the action form, with a templated snap point.
+    on_double_tap:
+      - fader_buddy.set_layer_haptic_config:
+          id: fader_buddy_ci
+          layer: 2
+          mode: detents
+          detent_count: 3
+          detent_strength: 3
+          range_start: 20
+          range_end: 235
+          snap_point: !lambda 'return layer == 0 ? 0.25f : 0.5f;'

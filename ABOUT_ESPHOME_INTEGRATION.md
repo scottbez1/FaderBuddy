@@ -131,6 +131,8 @@ For additional complete working examples, see the `esphome/examples/` directory:
     - `detents`: Creates distinct "notches" along the fader's travel (requires `detent_count`)
   - **detent_count** (optional, default: `0`): Number of detents (1-15, for detents mode only)
   - **detent_strength** (optional, default: `0`): Detent force feedback strength (0-7, for detents mode only)
+  - **range_start** / **range_end** (optional, default: `0` / `255`, requires fader firmware 1.6+): The span the haptics work over, in 0-255 positions; `range_start` must be below `range_end`. Detents are spaced evenly from start to end inclusive, magnetic ends sit at start and end, and beyond either end the fader is pulled back, so the range also acts as a soft end stop.
+  - **snap_point** (optional, default: `50%`, requires fader firmware 1.6+): Where between two adjacent detents the pull flips toward the higher one, as a fraction of the gap (1%-99%). `50%` pulls to the nearest detent. `30%` makes a short push up from each detent and a long push down. It is a fixed point, not hysteresis - see [Light switch](#light-switch) for moving it from ESPHome.
   - **default_speed** (optional, default: `255`, requires fader firmware 1.1+): Move speed for this layer, 0-255, used by `fader_buddy.remote_move_to` and by lambda calls to `remote_move_to()` that don't pass a speed of their own. `255` is full speed; see the `speed` parameter of `fader_buddy.remote_move_to` below. This one is tracked in ESPHome rather than on the fader — the component looks up the active layer's value and sends it with each move — so changing it costs no extra I2C traffic.
   - **value_change_min_interval** (optional, default: `0ms`): Rate limiting for `on_manual_move` trigger on this layer. Useful to reduce traffic when controlling networked devices like zigbee lights. Set to `0ms` for no rate limiting. Keep as low as possible.
 - **firmware** (optional, default: the newest firmware known to this component): Fader firmware to offer as an update. Most setups should leave this unset; see [Firmware updates](#firmware-updates) and [Choosing the firmware image](#choosing-the-firmware-image).
@@ -267,7 +269,43 @@ Dynamically change the haptic configuration for a layer.
     mode: detents
     detent_count: 10
     detent_strength: 5
+    # Optional (fader firmware 1.6+); range_start/range_end/snap_point accept lambdas
+    range_start: 0
+    range_end: 255
+    snap_point: 50%
 ```
+
+#### Light switch
+
+Two detents with a short throw in both directions: start with the snap point at
+30%, and once the fader has passed 70% move it to 70%, so pushing back down
+also flips after 30% of travel. Only move the snap point once the fader is past
+the *other* one - that keeps the pair stable, and dragging back and forth across
+the current snap point just flips the pull each way, like any detent.
+`on_raw_position_update` fires on every position change, without
+`value_change_min_interval`, so the snap point keeps up with the fader:
+
+```yaml
+fader_buddy:
+  - id: my_fader
+    layer_haptics:
+      - layer: 0
+        mode: detents
+        detent_count: 2
+        detent_strength: 4
+        snap_point: 30%
+    on_raw_position_update:
+      - lambda: |-
+          static bool on = false;
+          if (layer != 0) return;
+          if (!on && x > 179) on = true;       // past 70%
+          else if (on && x < 77) on = false;   // back below 30%
+          else return;
+          id(my_fader).set_layer_haptic_config(0, HAPTIC_DETENTS, 2, 4, 0, 255, on ? 0.7f : 0.3f);
+```
+
+If the host is slow to move the snap point, or offline, the switch still works
+- just with a 70% throw in one direction until it catches up.
 
 ### fader_buddy.run_self_calibration
 
@@ -347,6 +385,8 @@ uint8_t pos = id(my_fader).get_position(layer);   // Get position for layer
 
 // Haptic configuration
 id(my_fader).set_layer_haptic_config(layer, mode, detent_count, detent_strength);
+// ...optionally with range (0-255 positions) and snap point (fraction, 0.5 = nearest), firmware 1.6+
+id(my_fader).set_layer_haptic_config(layer, mode, detent_count, detent_strength, range_start, range_end, snap_point);
 
 // Calibration
 id(my_fader).run_self_calibration();

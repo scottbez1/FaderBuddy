@@ -47,6 +47,18 @@ for production purposes.
 
 ## Firmware (ATtiny1616)
 
+### 1.6
+
+- Haptics can work over part of the travel. `LAYER_HAPTIC_CONFIG` (0x0F) takes
+  optional trailing `start` and `end` bytes, in 0-255 positions: detents are
+  spaced across that span and magnetic ends sit at its ends, and beyond either
+  end the fader is pulled back, so it doubles as a soft end stop.
+- A third trailing byte sets the detent snap point: where between two detents
+  the pull flips to the upper one, in 1/256ths of the gap (128 = nearest
+  detent, as before). Gate on `FW_VERSION_HAPTIC_RANGE`; older firmware ignores
+  the 7-byte write entirely. A 4-byte write resets all three to their defaults,
+  and a read returns all five bytes, the first two unchanged.
+
 ### 1.5
 
 - Haptics (detents and magnetic ends) now run through the same control law as
@@ -141,6 +153,16 @@ layer-addressed registers.
 ---
 
 ## ESPHome component
+
+### 0.7.0
+
+- `layer_haptics` and `fader_buddy.set_layer_haptic_config` take `range_start`,
+  `range_end` and `snap_point` (fader firmware 1.6+), and so does the
+  `set_layer_haptic_config()` lambda API. On older firmware, values other than
+  the defaults log a warning and the fader keeps the full range and centred
+  detents. With `invert: true` the range and snap point are mirrored, so they
+  stay in the host's frame. See "Light switch" in ABOUT_ESPHOME_INTEGRATION.md.
+- The packaged fader firmware is unchanged (1.5) until 1.6 is released.
 
 ### 0.6.0
 
