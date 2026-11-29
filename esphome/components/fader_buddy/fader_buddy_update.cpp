@@ -22,7 +22,7 @@
 namespace esphome {
 namespace fader_buddy {
 
-void FaderBuddyUpdate::perform(bool force) { this->parent_->start_firmware_update(force); }
+void FaderBuddyUpdate::perform(bool force) { this->parent_->update_firmware(force); }
 
 void FaderBuddyUpdate::check() { this->parent_->refresh_firmware_state(); }
 

@@ -14,4 +14,4 @@ jobs:
         uses: actions/checkout@v3
 
       - name: Diff i2c_data.h copies against the canonical firmware copy
-        run: ./ci/util/check_i2c_data_sync.py
+        run: ./ci/util/sync_shared_files.py

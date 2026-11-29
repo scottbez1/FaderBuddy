@@ -14,6 +14,13 @@
  */
 
 /*
+ * SHARED FILE: edit only the canonical copy named below, then run
+ * `python3 ci/util/sync_shared_files.py --fix`, which copies it over every other copy.
+ * CI fails if a copy drifts, or if the path below names the wrong file.
+ * shared-file-canonical: firmware/src/shared/bootloader_protocol.h
+ */
+
+/*
  * FaderBuddy I2C bootloader protocol.
  *
  * Shared between the bootloader (firmware/bootloader/), the application
