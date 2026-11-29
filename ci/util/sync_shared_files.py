@@ -8,6 +8,9 @@
 # it is missing or names anything else. Run with --fix to write missing or
 # outdated banners and update the copies instead.
 #
+# Also checks that .gitattributes marks exactly the copies linguist-generated,
+# so GitHub collapses them in PR diffs.
+#
 # Two kinds of shared source:
 #   - the protocol headers, canonical under firmware/src/shared/, copied into
 #     the host library and the ESPHome component;
@@ -18,6 +21,7 @@
 import argparse
 import difflib
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -88,6 +92,32 @@ def with_banner(text, banner):
     return head + '\n' + banner + rest
 
 
+def check_gitattributes():
+    """Every copy, and nothing else, must be marked linguist-generated. Asks
+    git for the resolved attribute rather than parsing .gitattributes, so any
+    pattern that marks the right files passes."""
+    copies = {copy for copies in SHARED_FILES.values() for copy in copies}
+    tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=REPO_ROOT, check=True,
+                             capture_output=True).stdout.decode().split('\0')
+    paths = sorted({p for p in tracked if p} | {str(c.relative_to(REPO_ROOT)) for c in copies})
+    out = subprocess.run(['git', 'check-attr', '--stdin', '-z', 'linguist-generated'], cwd=REPO_ROOT,
+                         check=True, capture_output=True, input='\0'.join(paths).encode()).stdout
+    fields = out.decode().split('\0')
+    status = 0
+    for path, _, value in zip(fields[0::3], fields[1::3], fields[2::3]):
+        is_copy = REPO_ROOT / path in copies
+        marked = value == 'true'
+        if is_copy and not marked:
+            print(f'error: {path} is a shared-file copy but is not marked linguist-generated in '
+                  f'.gitattributes', file=sys.stderr)
+            status = 1
+        elif marked and not is_copy:
+            print(f'error: {path} is marked linguist-generated in .gitattributes but is not a copy '
+                  f'made by {Path(__file__).name}', file=sys.stderr)
+            status = 1
+    return status
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fix', action='store_true',
@@ -127,6 +157,7 @@ def main():
                   f'{canonical.relative_to(REPO_ROOT)} (run {Path(__file__).name} --fix)', file=sys.stderr)
             status = 1
 
+    status |= check_gitattributes()
     return status
 
 

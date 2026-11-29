@@ -32,8 +32,7 @@
 #include "fader_buddy_update.h"
 #include "i2c_data.h"
 
-// The host library (hostLib/ at the repo root). These files are copies -
-// edit hostLib/src/ and run ci/util/sync_shared_files.py --fix.
+// The host library, copied in from hostLib/src/ (see the banner in each copy).
 #include "fader_buddy_host.h"
 
 namespace esphome {
@@ -72,7 +71,7 @@ class EsphomePlatform : public ::faderbuddy::Platform {
 // the bus for firmware updates. The public methods below pass through to the
 // library (hostLib/src/fader_buddy_host.h documents them) and are listed here
 // so this interface stays fixed when the library's changes.
-class FaderBuddy : public PollingComponent, public i2c::I2CDevice, protected ::faderbuddy::FaderBuddyListener {
+class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::faderbuddy::FaderBuddyListener {
  public:
   FaderBuddy();
 
