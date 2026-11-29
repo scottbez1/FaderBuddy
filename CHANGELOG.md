@@ -23,6 +23,10 @@ firmware that bumps the protocol.
 Firmware 1.0 predates `REG_FW_VERSION` and reports no version at all; hosts
 that check it will read `0xFFFF` and should treat that as firmware 1.0.
 
+The **host library** (`hostLib/`) is what the ESPHome component and the
+production jig are built on, and can be used directly from any Arduino or
+PlatformIO project. It versions on its own (`library.json`); see below.
+
 ---
 
 ## Hardware
@@ -156,6 +160,18 @@ layer-addressed registers.
 
 ### 0.7.0
 
+- Internal: the component is now a thin wrapper over the shared host library
+  (`hostLib/`), which holds the protocol handling, layer and event logic, and
+  the firmware update sequence. No configuration, entity or automation
+  changes. A few log lines are worded differently, and the startup log now
+  reports the host library version alongside the component version.
+- **Breaking (lambda API only):** `firmware_update_available()` and
+  `start_firmware_update(force)` are replaced by `firmware_update_status()`
+  (`NO_IMAGE`, `UP_TO_DATE`, `AVAILABLE`, `UPDI_REQUIRED`) and
+  `update_firmware(force)`. Every request now asks the fader over I2C rather
+  than deciding from cached state, and always ends in exactly one
+  `on_firmware_update_result`: installing when already up to date is a
+  success, where it used to report nothing.
 - `layer_haptics` and `fader_buddy.set_layer_haptic_config` take `range_start`,
   `range_end` and `snap_point` (fader firmware 1.6+), and so does the
   `set_layer_haptic_config()` lambda API. On older firmware, values other than
@@ -287,3 +303,21 @@ layer-addressed registers.
 The last unversioned component - everything before this file existed. Layer
 management, haptic config, rate-limited triggers, the serial number text
 sensor, and position/touch/double-tap handling.
+
+---
+
+## Host library (hostLib)
+
+### 0.1.0
+
+- First version, extracted from the ESPHome component (0.6.0) and the
+  production jig. `FaderBuddy` mirrors the component's interface - layers,
+  moves with speed, haptics, touch/move/double-tap events, self-calibration
+  status and firmware updates - with `FaderBuddyDevice` (raw registers) and
+  `FirmwareUpdater` (the I2C bootloader sequence) underneath. Builds under
+  Arduino, ESP-IDF and natively.
+- Haptic range and snap point (fader firmware 1.6+): `set_layer_haptic_config()`
+  and `store_initial_layer_haptic_config()` take optional `range_start`,
+  `range_end` and `snap_point`, mirrored under `set_invert()`, and fall back to
+  the 4-byte write with a warning on older firmware. `FaderBuddyDevice` gains
+  the 7-byte `write_layer_haptic_config()`.

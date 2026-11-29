@@ -1,0 +1,12 @@
+# Copies made by ci/util/sync_shared_files.py, collapsed in GitHub diffs. Edit
+# the canonical file instead. The script fails CI unless exactly its copies are
+# marked here.
+esphome/components/fader_buddy/fader_buddy_platform.* linguist-generated=true
+esphome/components/fader_buddy/fader_buddy_protocol.* linguist-generated=true
+esphome/components/fader_buddy/fader_buddy_device.*   linguist-generated=true
+esphome/components/fader_buddy/fader_buddy_updater.*  linguist-generated=true
+esphome/components/fader_buddy/fader_buddy_host.*     linguist-generated=true
+esphome/components/fader_buddy/i2c_data.h             linguist-generated=true
+esphome/components/fader_buddy/bootloader_protocol.h  linguist-generated=true
+hostLib/src/i2c_data.h                                linguist-generated=true
+hostLib/src/bootloader_protocol.h                     linguist-generated=true

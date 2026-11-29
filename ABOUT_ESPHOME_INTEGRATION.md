@@ -395,8 +395,8 @@ id(my_fader).run_self_calibration();
 std::string serial = id(my_fader).get_serial_number();
 
 // Firmware update (see the update.perform action for the usual way to do this)
-bool pending = id(my_fader).firmware_update_available();
-id(my_fader).start_firmware_update();   // pass true to force
+auto status = id(my_fader).firmware_update_status();  // NO_IMAGE, UP_TO_DATE, AVAILABLE, UPDI_REQUIRED
+id(my_fader).update_firmware();         // pass true to force
 id(my_fader).refresh_firmware_state();  // re-read the version / re-probe
 ```
 
