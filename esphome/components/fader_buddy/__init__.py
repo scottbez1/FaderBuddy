@@ -289,6 +289,9 @@ CONF_LAYER_HAPTICS = "layer_haptics"
 CONF_LAYER = "layer"
 CONF_DETENT_COUNT = "detent_count"
 CONF_DETENT_STRENGTH = "detent_strength"
+CONF_RANGE_START = "range_start"
+CONF_RANGE_END = "range_end"
+CONF_SNAP_POINT = "snap_point"
 CONF_POSITION = "position"
 CONF_VALUE_CHANGE_MIN_INTERVAL = "value_change_min_interval"
 CONF_FIRMWARE_IMAGE = "firmware_image"
@@ -415,7 +418,20 @@ LAYER_HAPTIC_SCHEMA = cv.Schema({
     # Speed used for moves on this layer that don't name one. Kept host-side
     # and sent with each move rather than stored on the fader.
     cv.Optional(CONF_DEFAULT_SPEED, default=SPEED_FULL): cv.int_range(min=0, max=255),
+    # Haptic range (0-255 positions) and detent snap point (fader firmware 1.6+).
+    cv.Optional(CONF_RANGE_START, default=0): cv.int_range(min=0, max=254),
+    cv.Optional(CONF_RANGE_END, default=255): cv.int_range(min=1, max=255),
+    cv.Optional(CONF_SNAP_POINT, default="50%"): cv.All(cv.percentage, cv.Range(min=0.01, max=0.99)),
 })
+
+
+def _validate_haptic_range(config):
+    if config[CONF_RANGE_START] >= config[CONF_RANGE_END]:
+        raise cv.Invalid(f"{CONF_RANGE_START} must be less than {CONF_RANGE_END}")
+    return config
+
+
+LAYER_HAPTIC_SCHEMA = cv.All(LAYER_HAPTIC_SCHEMA, _validate_haptic_range)
 
 CONFIG_SCHEMA = cv.All(
     _default_entity_names,
@@ -511,7 +527,9 @@ async def to_code(config):
             default_speed = haptic_config[CONF_DEFAULT_SPEED]
 
             cg.add(var.store_initial_layer_haptic_config(
-                layer, mode, detent_count, detent_strength
+                layer, mode, detent_count, detent_strength,
+                haptic_config[CONF_RANGE_START], haptic_config[CONF_RANGE_END],
+                haptic_config[CONF_SNAP_POINT],
             ))
             cg.add(var.set_layer_value_change_min_interval(layer, min_interval))
             cg.add(var.set_layer_default_speed(layer, default_speed))
@@ -616,6 +634,12 @@ async def remote_move_to_action_to_code(config, action_id, template_arg, args):
         cv.Required(CONF_MODE): cv.templatable(cv.enum(HAPTIC_MODES, lower=True)),
         cv.Optional(CONF_DETENT_COUNT, default=0): cv.templatable(cv.int_range(min=0, max=15)),
         cv.Optional(CONF_DETENT_STRENGTH, default=0): cv.templatable(cv.int_range(min=0, max=7)),
+        # Range is checked at runtime (start < end), since either may be a lambda.
+        cv.Optional(CONF_RANGE_START, default=0): cv.templatable(cv.int_range(min=0, max=254)),
+        cv.Optional(CONF_RANGE_END, default=255): cv.templatable(cv.int_range(min=1, max=255)),
+        cv.Optional(CONF_SNAP_POINT, default="50%"): cv.templatable(
+            cv.All(cv.percentage, cv.Range(min=0.01, max=0.99))
+        ),
     })
 )
 async def set_layer_haptic_config_action_to_code(config, action_id, template_arg, args):
@@ -629,6 +653,12 @@ async def set_layer_haptic_config_action_to_code(config, action_id, template_arg
     cg.add(var.set_detent_count(detent_count))
     detent_strength = await cg.templatable(config[CONF_DETENT_STRENGTH], args, cg.uint8)
     cg.add(var.set_detent_strength(detent_strength))
+    range_start = await cg.templatable(config[CONF_RANGE_START], args, cg.uint8)
+    cg.add(var.set_range_start(range_start))
+    range_end = await cg.templatable(config[CONF_RANGE_END], args, cg.uint8)
+    cg.add(var.set_range_end(range_end))
+    snap_point = await cg.templatable(config[CONF_SNAP_POINT], args, cg.float_)
+    cg.add(var.set_snap_point(snap_point))
     return var
 
 

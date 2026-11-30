@@ -90,8 +90,12 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
   // speed: unitless 0-255, where LAYER_SPEED_FULL (255) is full speed.
   void remote_move_to(uint8_t position, uint8_t layer, uint8_t speed) { fader_.remote_move_to(position, layer, speed); }
   uint8_t get_position(uint8_t layer = 0) const { return fader_.get_position(layer); }
-  void set_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count = 0, uint8_t detent_strength = 0) {
-    fader_.set_layer_haptic_config(layer, mode, detent_count, detent_strength);
+  // range_start/range_end (0-255 positions) and snap_point (fraction of a
+  // gap, 0.5 = nearest detent) need fader firmware 1.6+.
+  void set_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count = 0, uint8_t detent_strength = 0,
+                               uint8_t range_start = HAPTIC_RANGE_START_DEFAULT,
+                               uint8_t range_end = HAPTIC_RANGE_END_DEFAULT, float snap_point = 0.5f) {
+    fader_.set_layer_haptic_config(layer, mode, detent_count, detent_strength, range_start, range_end, snap_point);
   }
   void run_self_calibration() { fader_.run_self_calibration(); }
 
@@ -102,8 +106,10 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
   }
   void set_layer_default_speed(uint8_t layer, uint8_t speed) { fader_.set_layer_default_speed(layer, speed); }
   uint8_t get_layer_default_speed(uint8_t layer) const { return fader_.get_layer_default_speed(layer); }
-  void store_initial_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength) {
-    fader_.store_initial_layer_haptic_config(layer, mode, detent_count, detent_strength);
+  void store_initial_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength,
+                                         uint8_t range_start, uint8_t range_end, float snap_point) {
+    fader_.store_initial_layer_haptic_config(layer, mode, detent_count, detent_strength, range_start, range_end,
+                                             snap_point);
   }
   // The packaged application image, embedded once and shared across
   // MULTI_CONF instances. See ABOUT_I2C_BOOTLOADER.md.
@@ -273,13 +279,19 @@ template<typename... Ts> class SetLayerHapticConfigAction : public Action<Ts...>
   TEMPLATABLE_VALUE(uint8_t, mode)
   TEMPLATABLE_VALUE(uint8_t, detent_count)
   TEMPLATABLE_VALUE(uint8_t, detent_strength)
+  TEMPLATABLE_VALUE(uint8_t, range_start)
+  TEMPLATABLE_VALUE(uint8_t, range_end)
+  TEMPLATABLE_VALUE(float, snap_point)
 
   void play(const Ts &...x) override {
     this->parent_->set_layer_haptic_config(
         this->layer_.value(x...),
         this->mode_.value(x...),
         this->detent_count_.value(x...),
-        this->detent_strength_.value(x...)
+        this->detent_strength_.value(x...),
+        this->range_start_.has_value() ? this->range_start_.value(x...) : (uint8_t) HAPTIC_RANGE_START_DEFAULT,
+        this->range_end_.has_value() ? this->range_end_.value(x...) : (uint8_t) HAPTIC_RANGE_END_DEFAULT,
+        this->snap_point_.has_value() ? this->snap_point_.value(x...) : 0.5f
     );
   }
 

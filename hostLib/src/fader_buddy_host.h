@@ -144,9 +144,19 @@ class FaderBuddy : private UpdateObserver {
   // Firmware too old for the speed byte moves at full speed (warned once).
   void remote_move_to(uint8_t position, uint8_t layer, uint8_t speed);
   uint8_t get_position(uint8_t layer = 0) const;
-  void set_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count = 0, uint8_t detent_strength = 0);
+  // range_start/range_end: the span the haptics work over, in 0-255 positions
+  // (range_start < range_end). snap_point: where between two detents the pull
+  // flips toward the higher one, as a fraction of the gap (0.5 = nearest
+  // detent). Both are in this host's frame, mirrored under set_invert(), and
+  // need firmware 1.6+; on older firmware anything but the defaults is warned
+  // about and ignored.
+  void set_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count = 0, uint8_t detent_strength = 0,
+                               uint8_t range_start = HAPTIC_RANGE_START_DEFAULT,
+                               uint8_t range_end = HAPTIC_RANGE_END_DEFAULT, float snap_point = 0.5f);
   // Remembered and sent at begin(), before the fader is known to be there.
-  void store_initial_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength);
+  void store_initial_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength,
+                                         uint8_t range_start = HAPTIC_RANGE_START_DEFAULT,
+                                         uint8_t range_end = HAPTIC_RANGE_END_DEFAULT, float snap_point = 0.5f);
   void run_self_calibration();
   void set_invert(bool invert) { invert_ = invert; }
   void set_layer_value_change_min_interval(uint8_t layer, uint32_t min_interval_ms);
@@ -209,7 +219,9 @@ class FaderBuddy : private UpdateObserver {
   enum MotorCalReadResult { MOTOR_CAL_UNKNOWN, MOTOR_CAL_ABSENT, MOTOR_CAL_PRESENT };
   MotorCalReadResult read_motor_calibration_();
   bool read_sensor_data_();
-  void send_layer_haptic_config_(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength);
+  // range and snap in this host's frame; snap in wire units (1/256ths).
+  void send_layer_haptic_config_(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength,
+                                 uint8_t range_start, uint8_t range_end, uint8_t snap);
   void fire_deferred_moves_();
   void update_tick_();
   void finish_update_(bool ok, const char *error);
@@ -242,6 +254,7 @@ class FaderBuddy : private UpdateObserver {
   uint32_t retry_probe_backoff_ms_{0};
   bool speed_supported_{false};
   bool warned_speed_unsupported_{false};
+  bool haptic_range_supported_{false};
 
   struct LayerState {
     uint32_t value_change_min_interval{0};  // 0 = no rate limiting
@@ -258,6 +271,9 @@ class FaderBuddy : private UpdateObserver {
     uint8_t mode;
     uint8_t detent_count;
     uint8_t detent_strength;
+    uint8_t range_start;
+    uint8_t range_end;
+    uint8_t snap;  // wire units
     bool valid;
   };
   InitialHapticConfig initial_haptic_configs_[NUM_LAYERS] = {};

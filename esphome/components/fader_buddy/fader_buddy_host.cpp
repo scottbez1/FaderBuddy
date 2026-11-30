@@ -191,11 +191,11 @@ void FaderBuddy::probe_and_init_(bool first_attempt) {
 
   for (uint8_t i = 0; i < NUM_LAYERS; i++) {
     if (initial_haptic_configs_[i].valid) {
-      FB_LOGCONFIG("Sending initial haptic config for layer %d: mode=%d, detents=%d, strength=%d", i,
-                   initial_haptic_configs_[i].mode, initial_haptic_configs_[i].detent_count,
-                   initial_haptic_configs_[i].detent_strength);
-      send_layer_haptic_config_(i, initial_haptic_configs_[i].mode, initial_haptic_configs_[i].detent_count,
-                                initial_haptic_configs_[i].detent_strength);
+      const InitialHapticConfig &c = initial_haptic_configs_[i];
+      FB_LOGCONFIG("Sending initial haptic config for layer %d: mode=%d, detents=%d, strength=%d, range=%d-%d, "
+                   "snap=%d/256",
+                   i, c.mode, c.detent_count, c.detent_strength, c.range_start, c.range_end, c.snap);
+      send_layer_haptic_config_(i, c.mode, c.detent_count, c.detent_strength, c.range_start, c.range_end, c.snap);
     }
   }
   set_active_layer(0);
@@ -252,6 +252,7 @@ void FaderBuddy::read_firmware_version_() {
   if (bootloader_resident_) {
     firmware_version_ = FW_VERSION_NONE;
     speed_supported_ = false;
+    haptic_range_supported_ = false;
     FB_LOGCONFIG("Fader status: in bootloader, no application installed");
     notify_status_changed_();
     return;
@@ -264,6 +265,7 @@ void FaderBuddy::read_firmware_version_() {
   }
   firmware_version_ = normalize_fw_version(version);
   speed_supported_ = fw_supports_move_speed(firmware_version_);
+  haptic_range_supported_ = fw_supports_haptic_range(firmware_version_);
 
   char buf[8];
   format_fw_version(firmware_version_, buf, sizeof(buf));
@@ -490,15 +492,42 @@ uint8_t FaderBuddy::get_position(uint8_t layer) const {
 }
 
 void FaderBuddy::send_layer_haptic_config_(uint8_t layer, uint8_t mode, uint8_t detent_count,
-                                           uint8_t detent_strength) {
-  if (!device_.write_layer_haptic_config(layer, mode, detent_count, detent_strength, APP_WRITE_ATTEMPTS,
-                                         APP_WRITE_RETRY_MS)) {
+                                           uint8_t detent_strength, uint8_t range_start, uint8_t range_end,
+                                           uint8_t snap) {
+  // The firmware measures range and snap in hardware positions, from the
+  // position-0 end. Inverted, the host's start is the hardware's end, and a
+  // snap measured from the host's lower detent is measured from the other
+  // side of the gap.
+  if (invert_) {
+    uint8_t start = range_start;
+    range_start = (uint8_t) (255 - range_end);
+    range_end = (uint8_t) (255 - start);
+    snap = (uint8_t) (256 - snap);
+  }
+  bool ok;
+  if (haptic_range_supported_) {
+    ok = device_.write_layer_haptic_config(layer, mode, detent_count, detent_strength, range_start, range_end, snap,
+                                           APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS);
+  } else {
+    // Older firmware ignores the 7-byte form entirely; the 4-byte form means
+    // full range and a centred snap.
+    if (range_start != HAPTIC_RANGE_START_DEFAULT || range_end != HAPTIC_RANGE_END_DEFAULT ||
+        snap != HAPTIC_SNAP_CENTER) {
+      FB_LOGW("Layer %d sets a haptic range or snap point, but this fader's firmware does not support them; "
+              "using the full range and centred detents. Update the fader firmware to %d.%d or newer.",
+              layer, FW_VERSION_HAPTIC_RANGE >> 8, FW_VERSION_HAPTIC_RANGE & 0xFF);
+    }
+    ok = device_.write_layer_haptic_config(layer, mode, detent_count, detent_strength, APP_WRITE_ATTEMPTS,
+                                           APP_WRITE_RETRY_MS);
+  }
+  if (!ok) {
     FB_LOGE("Failed to write layer haptic config for layer %d", layer);
   }
 }
 
 void FaderBuddy::store_initial_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count,
-                                                   uint8_t detent_strength) {
+                                                   uint8_t detent_strength, uint8_t range_start, uint8_t range_end,
+                                                   float snap_point) {
   if (layer >= NUM_LAYERS) {
     FB_LOGE("Invalid layer index: %d", layer);
     return;
@@ -506,18 +535,29 @@ void FaderBuddy::store_initial_layer_haptic_config(uint8_t layer, uint8_t mode, 
   initial_haptic_configs_[layer].mode = mode;
   initial_haptic_configs_[layer].detent_count = detent_count;
   initial_haptic_configs_[layer].detent_strength = detent_strength;
+  initial_haptic_configs_[layer].range_start = range_start;
+  initial_haptic_configs_[layer].range_end = range_end;
+  initial_haptic_configs_[layer].snap = snap_point_to_wire(snap_point);
   initial_haptic_configs_[layer].valid = true;
 }
 
 void FaderBuddy::set_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count,
-                                         uint8_t detent_strength) {
+                                         uint8_t detent_strength, uint8_t range_start, uint8_t range_end,
+                                         float snap_point) {
   if (layer >= NUM_LAYERS) {
     FB_LOGE("Invalid layer index: %d", layer);
     return;
   }
-  FB_LOGD("Set haptic config for layer %d: mode=%d, detents=%d, strength=%d", layer, mode, detent_count,
-          detent_strength);
-  send_layer_haptic_config_(layer, mode, detent_count, detent_strength);
+  // The firmware rejects the whole write for an empty range, so say why here
+  // rather than leaving the layer silently on its old config.
+  if (range_start >= range_end) {
+    FB_LOGE("Invalid haptic range for layer %d: start %d must be below end %d", layer, range_start, range_end);
+    return;
+  }
+  uint8_t snap = snap_point_to_wire(snap_point);
+  FB_LOGD("Set haptic config for layer %d: mode=%d, detents=%d, strength=%d, range=%d-%d, snap=%d/256", layer, mode,
+          detent_count, detent_strength, range_start, range_end, snap);
+  send_layer_haptic_config_(layer, mode, detent_count, detent_strength, range_start, range_end, snap);
 }
 
 void FaderBuddy::set_layer_value_change_min_interval(uint8_t layer, uint32_t min_interval_ms) {

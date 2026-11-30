@@ -71,6 +71,17 @@ bool fw_supports_move_speed(uint16_t version) {
   return fw_version_known(version) && version >= FW_VERSION_MOVE_SPEED;
 }
 
+bool fw_supports_haptic_range(uint16_t version) {
+  return fw_version_known(version) && version >= FW_VERSION_HAPTIC_RANGE;
+}
+
+uint8_t snap_point_to_wire(float snap_point) {
+  float v = snap_point * 256.0f + 0.5f;
+  if (!(v >= 1.0f)) return 1;  // also catches NaN
+  if (v > 255.0f) return 255;
+  return (uint8_t) v;
+}
+
 bool fw_supports_motor_cal(uint16_t version) {
   return fw_version_known(version) && version >= FW_VERSION_MOTOR_CAL;
 }

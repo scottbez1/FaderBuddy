@@ -93,8 +93,17 @@ class FaderBuddyDevice {
   // write entirely - check fw_supports_move_speed() first.
   bool write_layer_target(uint8_t layer, uint8_t position, uint8_t speed, uint8_t attempts,
                           uint32_t retry_delay_ms) const;
+  // Four-byte form: also resets the layer's haptic range and snap point to
+  // their defaults on firmware that has them.
   bool write_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength,
                                  uint8_t attempts = 1, uint32_t retry_delay_ms = 0) const;
+  // Seven-byte form, adding the range (0-255 positions, start < end) and the
+  // snap point (1/256ths of a gap). Firmware older than
+  // FW_VERSION_HAPTIC_RANGE drops this write entirely - check
+  // fw_supports_haptic_range() first.
+  bool write_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength,
+                                 uint8_t range_start, uint8_t range_end, uint8_t snap, uint8_t attempts,
+                                 uint32_t retry_delay_ms) const;
   bool calibrate_touch() const { return write_command(REG_CAL_TOUCH); }
   bool clear_error() const { return write_command(REG_CLEAR_ERROR); }
   bool self_calibrate(uint8_t attempts = 1, uint32_t retry_delay_ms = 0) const {

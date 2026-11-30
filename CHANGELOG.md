@@ -51,6 +51,18 @@ for production purposes.
 
 ## Firmware (ATtiny1616)
 
+### 1.6
+
+- Haptics can work over part of the travel. `LAYER_HAPTIC_CONFIG` (0x0F) takes
+  optional trailing `start` and `end` bytes, in 0-255 positions: detents are
+  spaced across that span and magnetic ends sit at its ends, and beyond either
+  end the fader is pulled back, so it doubles as a soft end stop.
+- A third trailing byte sets the detent snap point: where between two detents
+  the pull flips to the upper one, in 1/256ths of the gap (128 = nearest
+  detent, as before). Gate on `FW_VERSION_HAPTIC_RANGE`; older firmware ignores
+  the 7-byte write entirely. A 4-byte write resets all three to their defaults,
+  and a read returns all five bytes, the first two unchanged.
+
 ### 1.5
 
 - Haptics (detents and magnetic ends) now run through the same control law as
@@ -160,6 +172,13 @@ layer-addressed registers.
   than deciding from cached state, and always ends in exactly one
   `on_firmware_update_result`: installing when already up to date is a
   success, where it used to report nothing.
+- `layer_haptics` and `fader_buddy.set_layer_haptic_config` take `range_start`,
+  `range_end` and `snap_point` (fader firmware 1.6+), and so does the
+  `set_layer_haptic_config()` lambda API. On older firmware, values other than
+  the defaults log a warning and the fader keeps the full range and centred
+  detents. With `invert: true` the range and snap point are mirrored, so they
+  stay in the host's frame. See "Light switch" in ABOUT_ESPHOME_INTEGRATION.md.
+- The packaged fader firmware is unchanged (1.5) until 1.6 is released.
 
 ### 0.6.0
 
@@ -297,3 +316,8 @@ sensor, and position/touch/double-tap handling.
   status and firmware updates - with `FaderBuddyDevice` (raw registers) and
   `FirmwareUpdater` (the I2C bootloader sequence) underneath. Builds under
   Arduino, ESP-IDF and natively.
+- Haptic range and snap point (fader firmware 1.6+): `set_layer_haptic_config()`
+  and `store_initial_layer_haptic_config()` take optional `range_start`,
+  `range_end` and `snap_point`, mirrored under `set_invert()`, and fall back to
+  the 4-byte write with a warning on older firmware. `FaderBuddyDevice` gains
+  the 7-byte `write_layer_haptic_config()`.

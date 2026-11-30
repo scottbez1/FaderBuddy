@@ -162,11 +162,24 @@ uint16_t input_calib_max = 1010;
 int16_t target_adc = 512;
 uint8_t current_register = REG_VERSION;  // Track which register was last accessed
 
-// Haptic configuration storage
-uint32_t haptic_config = 0;  // Bit-packed haptic configuration register (currently active layer's config)
+// One layer's haptic config: everything a LAYER_HAPTIC_CONFIG write sets. The
+// range and snap point are as much a part of it as the mode and strength;
+// they only arrive in trailing bytes because older firmware predates them.
+// The haptics always run from layer_haptics[active_layer] - there is no
+// separate active copy to keep in step.
+struct LayerHaptic {
+  uint16_t config;  // bit-packed HAPTIC_* mode, detent count and strength
+  uint8_t start;    // haptic range start, 0-255 position (see HAPTIC_RANGE_*)
+  uint8_t end;      // haptic range end, 0-255 position
+  uint8_t snap;     // detent snap point, 1/256ths of a gap
+  // Padding to 8 bytes, so indexing by layer is a shift: the ATtiny1616 has
+  // no hardware multiply, and a 5-byte stride costs flash at every access.
+  uint8_t reserved[3];
+};
+static_assert(sizeof(LayerHaptic) == 8, "LayerHaptic stride must stay a power of two");
 
-// Layer state storage (27 bytes total) - Protocol v5+
-uint16_t layer_haptic_configs[8];      // 16 bytes - 16-bit haptic config per layer
+// Layer state storage - Protocol v5+
+LayerHaptic layer_haptics[8];          // 64 bytes - haptic config per layer
 uint8_t layer_restore_positions[8];    // 8 bytes - restore position per layer (0-255)
 uint8_t layer_speeds[8];               // 8 bytes - per-layer move speed (see LAYER_SPEED_*)
 uint8_t active_layer = 0;              // 1 byte - currently active layer (0-7)
@@ -205,10 +218,10 @@ volatile LayerTargetWrite i2c_layer_target_write = {0, 0, LAYER_SPEED_FULL, fals
 
 struct LayerHapticWrite {
   uint8_t layer;
-  uint16_t config;
+  LayerHaptic haptic;  // range/snap are the defaults on a 4-byte write
   bool valid;
 };
-volatile LayerHapticWrite i2c_layer_haptic_write = {0, 0, false};
+volatile LayerHapticWrite i2c_layer_haptic_write = {};
 
 #if DEBUG_DRIVE
 // ---------------------------------------------------------------------------
@@ -267,7 +280,7 @@ void request_layer_change(uint8_t new_layer);
 void apply_layer_change(uint8_t new_layer);
 void write_layer_target(uint8_t layer, uint8_t target);
 void apply_move_speed(uint8_t speed);
-void write_layer_haptic_config(uint8_t layer, uint16_t config);
+void write_layer_haptic_config(uint8_t layer, const LayerHaptic &haptic);
 
 Mode get_mode() {
   return static_cast<Mode>((state & STATE_MODE_bm) >> STATE_MODE_bp);
@@ -454,9 +467,14 @@ void onI2cRequest() {
       Wire.write(layer_restore_positions[queried_layer]);
   } else if (r == REG_LAYER_HAPTIC_CONFIG) {
       // Return haptic config for the previously queried layer (16 bits, big-endian)
-      uint16_t config = layer_haptic_configs[queried_layer];
-      Wire.write((config >> 8) & 0xFF);  // High byte
-      Wire.write(config & 0xFF);          // Low byte
+      // followed by the range and snap bytes (FW_VERSION_HAPTIC_RANGE); a host
+      // reading only 2 bytes never sees them.
+      const LayerHaptic &h = layer_haptics[queried_layer];
+      Wire.write((h.config >> 8) & 0xFF);  // High byte
+      Wire.write(h.config & 0xFF);          // Low byte
+      Wire.write(h.start);
+      Wire.write(h.end);
+      Wire.write(h.snap);
   } else if (r == REG_FW_VERSION) {
       // Application firmware version (16 bits, big-endian)
       Wire.write((FW_VERSION >> 8) & 0xFF);  // High byte
@@ -509,11 +527,24 @@ void onI2cReceive(int howMany) {
       if (howMany == 2) {
         // Read setup: register + layer index
         queried_layer = Wire.read() & 0x07;
-      } else if (howMany == 4) {
+      } else if (howMany == 4 || howMany == 7) {
         // Write: register + layer + 2 bytes config (big-endian)
+        // [+ range start, range end, snap]. The 4-byte form resets those to
+        // their defaults - see HAPTIC_RANGE_* in i2c_data.h.
         // Copy data to volatile struct for main loop to process
         i2c_layer_haptic_write.layer = Wire.read() & 0x07;
-        i2c_layer_haptic_write.config = ((uint16_t)Wire.read() << 8) | Wire.read();
+        i2c_layer_haptic_write.haptic.config = ((uint16_t)Wire.read() << 8) | Wire.read();
+        uint8_t start = HAPTIC_RANGE_START_DEFAULT;
+        uint8_t end = HAPTIC_RANGE_END_DEFAULT;
+        uint8_t snap = HAPTIC_SNAP_CENTER;
+        if (howMany == 7) {
+          start = Wire.read();
+          end = Wire.read();
+          snap = Wire.read();
+        }
+        i2c_layer_haptic_write.haptic.start = start;
+        i2c_layer_haptic_write.haptic.end = end;
+        i2c_layer_haptic_write.haptic.snap = snap;
         i2c_layer_haptic_write.valid = true;
       }
       break;
@@ -687,38 +718,52 @@ int16_t get_strength_max_pwm(uint8_t strength) {
   return HAPTIC_MIN_PWM + (strength * (MOVE_MAX_DUTY - HAPTIC_MIN_PWM)) / 7;
 }
 
-// Calculate the nearest detent position in ADC units
-// detent_count: number of detents (1-10)
+// A 0-255 position (LAYER_TARGET, haptic range) in ADC counts across the
+// calibrated span. Out of line on purpose: it is a 32-bit multiply and divide,
+// and inlined at each of its call sites it costs flash the app doesn't have.
+__attribute__((noinline)) uint16_t position_to_adc(uint8_t pos) {
+  return BOUNDED_LERP_UINT16(pos, 0, 255, input_calib_min, input_calib_max);
+}
+
+// The detent the haptics pull toward, in ADC units.
+// detent_count: number of detents (1-10), spaced evenly from lo to hi inclusive
+// lo, hi: the active layer's haptic range in ADC units (lo < hi)
+// snap: where between two detents the pull flips upward, in 1/256ths of the
+//       gap from the lower one (HAPTIC_SNAP_CENTER = nearest detent)
 // current_position: current fader position in ADC units
-// Returns: ADC value of the nearest detent
-uint16_t get_nearest_detent_position(uint8_t detent_count, uint16_t current_position) {
-  // Special case: single detent at midpoint
-  if (detent_count == 1) {
-    return input_calib_min + (input_calib_max - input_calib_min) / 2;
+uint16_t get_detent_position(uint8_t detent_count, uint16_t lo, uint16_t hi,
+                             uint8_t snap, uint16_t current_position) {
+  uint16_t range = hi - lo;
+  // A single detent sits mid-range. A zero range can't happen from a validated
+  // config on a calibrated fader, but would divide by zero below.
+  if (detent_count == 1 || range == 0) {
+    return lo + range / 2;
   }
 
-  // For 2+ detents: evenly spaced including endpoints
-  uint16_t range = input_calib_max - input_calib_min;
-
-  // Below the calibrated minimum is reachable - self-calibration leaves a
-  // buffer inside the physical ends - and the unsigned arithmetic below would
-  // wrap a negative offset into a huge index, clamping to the TOP detent and
-  // yanking the fader the wrong way at full haptic strength.
-  int16_t offset = current_position - input_calib_min;
+  // Below the range is reachable - the range may sit well inside the travel,
+  // and self-calibration leaves a buffer inside the physical ends anyway - and
+  // the unsigned arithmetic below would wrap a negative offset into a huge
+  // index, clamping to the TOP detent and yanking the fader the wrong way at
+  // full haptic strength. Clamping to 0 pulls it to the bottom detent instead,
+  // so outside the range the end detents act as soft end stops.
+  int16_t offset = current_position - lo;
   if (offset < 0) offset = 0;
 
-  // Calculate which detent index is nearest using rounding
-  // detent_index = round(offset * (detent_count - 1) / range)
-  // Using integer math: add half the divisor before dividing for rounding
-  uint8_t detent_index = ((uint32_t)offset * (detent_count - 1) + range / 2) / range;
+  // detent_index = floor(offset * (detent_count - 1) / range + (256 - snap) / 256)
+  // i.e. the index of the detent below, plus one once the fader is more than
+  // snap/256 of the way to the next. snap = 128 is round-to-nearest. Scaled by
+  // 256 to stay in integers: offset <= 1023 and detent_count <= 10, so the
+  // numerator stays under 2.4M.
+  uint8_t detent_index = ((uint32_t)offset * (detent_count - 1) * 256 + (uint32_t)range * (256 - snap)) /
+                         ((uint32_t)range * 256);
 
-  // Clamp to valid range [0, detent_count-1]
+  // Clamp to valid range [0, detent_count-1] (above the range)
   if (detent_index >= detent_count) {
     detent_index = detent_count - 1;
   }
 
   // Calculate position of that detent
-  return input_calib_min + ((uint32_t)detent_index * range) / (detent_count - 1);
+  return lo + ((uint32_t)detent_index * range) / (detent_count - 1);
 }
 
 // ============================================================================
@@ -761,15 +806,9 @@ void begin_remote_move() {
 // Apply layer change and start movement to new layer's restore position
 void apply_layer_change(uint8_t new_layer) {
   // Start movement to new layer's restore position
-  target_adc = BOUNDED_LERP_UINT16(
-    layer_restore_positions[new_layer], 0, 255,
-    input_calib_min, input_calib_max
-  );
+  target_adc = position_to_adc(layer_restore_positions[new_layer]);
   apply_move_speed(layer_speeds[new_layer]);
   begin_remote_move();
-
-  // Load new layer's haptic config
-  haptic_config = layer_haptic_configs[new_layer];
 
   pending_layer_change = 0xFF;
   active_layer = new_layer;
@@ -786,7 +825,7 @@ void write_layer_target(uint8_t layer, uint8_t target) {
     Mode mode = get_mode();
     if (mode == MODE_INPUT_IDLE || mode == MODE_REMOTE_MOVEMENT_IN_PROGRESS) {
       layer_restore_positions[layer] = target;
-      target_adc = BOUNDED_LERP_UINT16(target, 0, 255, input_calib_min, input_calib_max);
+      target_adc = position_to_adc(target);
       apply_move_speed(layer_speeds[layer]);
       begin_remote_move();
     }
@@ -796,9 +835,15 @@ void write_layer_target(uint8_t layer, uint8_t target) {
   }
 }
 
-// Write haptic configuration to a specific layer (16-bit format)
-void write_layer_haptic_config(uint8_t layer, uint16_t config) {
+// Write a layer's haptic config (range and snap are their defaults when the
+// host sent the 4-byte form). A write to the active layer takes effect on the
+// next haptics tick, even during MODE_INPUT_ACTIVE.
+void write_layer_haptic_config(uint8_t layer, const LayerHaptic &haptic) {
   if (layer > 7) return;
+  uint16_t config = haptic.config;
+  // start >= end has no span to work over, and snap 0 would flip every gap
+  // toward its upper detent the moment the fader left the lower one.
+  if (haptic.start >= haptic.end || haptic.snap == 0) return;
 
   // Validate haptic configuration
   HapticMode haptic_mode = static_cast<HapticMode>((config & HAPTIC_MODE_bm) >> HAPTIC_MODE_bp);
@@ -809,13 +854,7 @@ void write_layer_haptic_config(uint8_t layer, uint16_t config) {
     }
   }
 
-  // Store config for layer
-  layer_haptic_configs[layer] = config;
-
-  // If active layer, apply immediately (even during MODE_INPUT_ACTIVE)
-  if (layer == active_layer) {
-    haptic_config = config;
-  }
+  layer_haptics[layer] = haptic;
 }
 
 // Fold every completed free-running ADC1 conversion into the position filter.
@@ -1076,23 +1115,30 @@ void motor_update() {
         }
         set_mode(Mode::MODE_INPUT_IDLE);
       } else {
-        // Haptics - extract current mode from haptic_config
-        HapticMode haptic_mode = static_cast<HapticMode>((haptic_config & HAPTIC_MODE_bm) >> HAPTIC_MODE_bp);
+        // Haptics, from the active layer's config
+        const LayerHaptic &h = layer_haptics[active_layer];
+        HapticMode haptic_mode = static_cast<HapticMode>((h.config & HAPTIC_MODE_bm) >> HAPTIC_MODE_bp);
 
-        int16_t limit = get_strength_max_pwm((haptic_config & HAPTIC_DETENT_STRENGTH_bm) >> HAPTIC_DETENT_STRENGTH_bp);
+        int16_t limit = get_strength_max_pwm((h.config & HAPTIC_DETENT_STRENGTH_bm) >> HAPTIC_DETENT_STRENGTH_bp);
+
+        // The layer's haptic range in ADC units. Mapped every tick rather than
+        // when the config is written, so it follows a recalibration.
+        uint16_t lo = position_to_adc(h.start);
+        uint16_t hi = position_to_adc(h.end);
 
         if (haptic_mode == HAPTIC_SMOOTH_WITH_MAGNET_ENDS) {
-          // Magnetic endpoints - pull toward calibration limits when near
-          if (input_ewma < input_calib_min + HAPTIC_MAGNET_RANGE) {
-            haptic_pull(input_calib_min, limit);
-          } else if (input_ewma > input_calib_max - HAPTIC_MAGNET_RANGE) {
-            haptic_pull(input_calib_max, limit);
+          // Magnetic endpoints - pull toward the range ends when near, or
+          // anywhere beyond them
+          if (input_ewma < lo + HAPTIC_MAGNET_RANGE) {
+            haptic_pull(lo, limit);
+          } else if (input_ewma > hi - HAPTIC_MAGNET_RANGE) {
+            haptic_pull(hi, limit);
           } else {
             motor_coast();
           }
         } else if (haptic_mode == HAPTIC_DETENTS) {
-          uint8_t detent_count = (haptic_config & HAPTIC_DETENT_COUNT_bm) >> HAPTIC_DETENT_COUNT_bp;
-          haptic_pull(get_nearest_detent_position(detent_count, input_ewma), limit);
+          uint8_t detent_count = (h.config & HAPTIC_DETENT_COUNT_bm) >> HAPTIC_DETENT_COUNT_bp;
+          haptic_pull(get_detent_position(detent_count, lo, hi, h.snap, input_ewma), limit);
         } else {
           // No haptics for NO_HAPTICS mode
           motor_coast();
@@ -1129,8 +1175,7 @@ void motor_update() {
           // the carriage goes back to where the layer wanted it - re-lerped,
           // since target_adc came from the bounds we have just replaced.
           saveCalibration();
-          target_adc = BOUNDED_LERP_UINT16(layer_restore_positions[active_layer],
-                                           0, 255, input_calib_min, input_calib_max);
+          target_adc = position_to_adc(layer_restore_positions[active_layer]);
           begin_remote_move();
           break;
       }
@@ -1202,16 +1247,16 @@ void setup() {
 
   // Initialize all layers with default configuration (Protocol v5+)
   for (uint8_t i = 0; i < 8; i++) {
-    layer_haptic_configs[i] = 0;  // Default: HAPTIC_NO_HAPTICS (smooth mode), all bits 0
+    layer_haptics[i].config = 0;  // Default: HAPTIC_NO_HAPTICS (smooth mode), all bits 0
+    layer_haptics[i].start = HAPTIC_RANGE_START_DEFAULT;
+    layer_haptics[i].end = HAPTIC_RANGE_END_DEFAULT;
+    layer_haptics[i].snap = HAPTIC_SNAP_CENTER;
     layer_restore_positions[i] = 128;  // Default: midpoint
     layer_speeds[i] = LAYER_SPEED_FULL;
   }
   active_layer = 0;
   pending_layer_change = 0xFF;  // No pending change
   queried_layer = 0;
-
-  // Load active layer's haptic config into global haptic_config
-  haptic_config = layer_haptic_configs[0];
 
   setup_i2c();
 
@@ -1281,7 +1326,7 @@ void process_i2c_requests() {
   bool layer_target_has_speed = false;
   bool has_layer_haptic = false;
   uint8_t layer_haptic_layer = 0;
-  uint16_t layer_haptic_config = 0;
+  LayerHaptic layer_haptic = {};
 #if DEBUG_DRIVE
   bool has_debug_gain = false;
   uint8_t debug_gain_index = 0;
@@ -1333,7 +1378,11 @@ void process_i2c_requests() {
   if (i2c_layer_haptic_write.valid) {
     has_layer_haptic = true;
     layer_haptic_layer = i2c_layer_haptic_write.layer;
-    layer_haptic_config = i2c_layer_haptic_write.config;
+    // Field by field: a volatile struct can't be copied as a whole
+    layer_haptic.config = i2c_layer_haptic_write.haptic.config;
+    layer_haptic.start = i2c_layer_haptic_write.haptic.start;
+    layer_haptic.end = i2c_layer_haptic_write.haptic.end;
+    layer_haptic.snap = i2c_layer_haptic_write.haptic.snap;
     i2c_layer_haptic_write.valid = false;
   }
 
@@ -1373,7 +1422,7 @@ void process_i2c_requests() {
   }
 
   if (has_layer_haptic) {
-    write_layer_haptic_config(layer_haptic_layer, layer_haptic_config);
+    write_layer_haptic_config(layer_haptic_layer, layer_haptic);
   }
 
 #if DEBUG_DRIVE

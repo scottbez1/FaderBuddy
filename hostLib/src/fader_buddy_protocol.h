@@ -84,6 +84,11 @@ bool fw_version_known(uint16_t version);
 bool fw_supports_move_speed(uint16_t version);
 bool fw_supports_motor_cal(uint16_t version);
 bool fw_supports_bootloader_entry(uint16_t version);
+bool fw_supports_haptic_range(uint16_t version);
+
+// Snap point fraction (0.5 = nearest detent) -> wire units: 1/256ths of a
+// gap, clamped to the 1-255 the firmware accepts. See HAPTIC_RANGE_* in i2c_data.h.
+uint8_t snap_point_to_wire(float snap_point);
 
 // "1.4". buf should hold at least 8 bytes. FW_VERSION_NONE formats as "1.0",
 // the last unversioned release, which is what it means.

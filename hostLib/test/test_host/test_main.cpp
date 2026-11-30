@@ -82,6 +82,60 @@ static void test_begin_sends_initial_haptic_configs() {
   TEST_ASSERT_EQUAL_UINT8(cfg & 0xFF, w[3]);
 }
 
+static void test_haptic_range_and_snap_on_new_firmware() {
+  fader->fw_version = FW_VERSION_HAPTIC_RANGE;
+  fb->store_initial_layer_haptic_config(1, HAPTIC_DETENTS, 2, 4, 10, 200, 0.3f);
+  fb->begin();
+  auto w = fader->last_app_write(REG_LAYER_HAPTIC_CONFIG);
+  TEST_ASSERT_EQUAL(7, (int) w.size());
+  TEST_ASSERT_EQUAL_UINT8(1, w[1]);
+  TEST_ASSERT_EQUAL_UINT8(10, w[4]);
+  TEST_ASSERT_EQUAL_UINT8(200, w[5]);
+  TEST_ASSERT_EQUAL_UINT8(77, w[6]);  // round(0.3 * 256)
+
+  // Defaults still go as the 7-byte form, which spells them out.
+  fb->set_layer_haptic_config(0, HAPTIC_DETENTS, 3, 2);
+  w = fader->last_app_write(REG_LAYER_HAPTIC_CONFIG);
+  TEST_ASSERT_EQUAL(7, (int) w.size());
+  TEST_ASSERT_EQUAL_UINT8(HAPTIC_RANGE_START_DEFAULT, w[4]);
+  TEST_ASSERT_EQUAL_UINT8(HAPTIC_RANGE_END_DEFAULT, w[5]);
+  TEST_ASSERT_EQUAL_UINT8(HAPTIC_SNAP_CENTER, w[6]);
+
+  // Snap points out of range clamp to what the firmware accepts.
+  fb->set_layer_haptic_config(0, HAPTIC_DETENTS, 3, 2, 0, 255, 0.0f);
+  TEST_ASSERT_EQUAL_UINT8(1, fader->last_app_write(REG_LAYER_HAPTIC_CONFIG)[6]);
+  fb->set_layer_haptic_config(0, HAPTIC_DETENTS, 3, 2, 0, 255, 1.0f);
+  TEST_ASSERT_EQUAL_UINT8(255, fader->last_app_write(REG_LAYER_HAPTIC_CONFIG)[6]);
+}
+
+static void test_haptic_range_is_mirrored_when_inverted() {
+  fader->fw_version = FW_VERSION_HAPTIC_RANGE;
+  fb->set_invert(true);
+  fb->begin();
+  fb->set_layer_haptic_config(0, HAPTIC_DETENTS, 2, 4, 10, 200, 0.3f);
+  auto w = fader->last_app_write(REG_LAYER_HAPTIC_CONFIG);
+  TEST_ASSERT_EQUAL(7, (int) w.size());
+  TEST_ASSERT_EQUAL_UINT8(55, w[4]);   // 255 - 200
+  TEST_ASSERT_EQUAL_UINT8(245, w[5]);  // 255 - 10
+  TEST_ASSERT_EQUAL_UINT8(179, w[6]);  // 256 - 77
+}
+
+static void test_haptic_range_falls_back_to_four_bytes_on_old_firmware() {
+  fader->fw_version = 0x0105;
+  fb->begin();
+  fb->set_layer_haptic_config(0, HAPTIC_DETENTS, 2, 4, 10, 200, 0.3f);
+  auto w = fader->last_app_write(REG_LAYER_HAPTIC_CONFIG);
+  TEST_ASSERT_EQUAL(4, (int) w.size());
+}
+
+static void test_empty_haptic_range_is_not_sent() {
+  fader->fw_version = FW_VERSION_HAPTIC_RANGE;
+  fb->begin();
+  size_t before = fader->app_writes.size();
+  fb->set_layer_haptic_config(0, HAPTIC_DETENTS, 2, 4, 100, 100, 0.5f);
+  TEST_ASSERT_EQUAL((int) before, (int) fader->app_writes.size());
+}
+
 static void test_move_sends_speed_byte_on_new_firmware() {
   fb->begin();
   fb->remote_move_to(100, 1);  // layer default: full speed
@@ -354,6 +408,10 @@ int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_begin_reads_identity_and_resets_layer);
   RUN_TEST(test_begin_sends_initial_haptic_configs);
+  RUN_TEST(test_haptic_range_and_snap_on_new_firmware);
+  RUN_TEST(test_haptic_range_is_mirrored_when_inverted);
+  RUN_TEST(test_haptic_range_falls_back_to_four_bytes_on_old_firmware);
+  RUN_TEST(test_empty_haptic_range_is_not_sent);
   RUN_TEST(test_move_sends_speed_byte_on_new_firmware);
   RUN_TEST(test_move_falls_back_to_three_bytes_on_old_firmware);
   RUN_TEST(test_invert_applies_both_ways);

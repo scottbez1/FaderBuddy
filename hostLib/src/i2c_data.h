@@ -53,7 +53,7 @@
  * different version without touching this default.
  */
 #define FW_VERSION_MAJOR (1)
-#define FW_VERSION_MINOR (5)
+#define FW_VERSION_MINOR (6)
 #ifndef FW_VERSION
 #define FW_VERSION ((FW_VERSION_MAJOR << 8) | FW_VERSION_MINOR)
 #endif
@@ -79,6 +79,11 @@
 // host, and bumping I2C_PROTOCOL_VERSION for it would trip any host that
 // validates the protocol version strictly.
 #define FW_VERSION_BOOTLOADER_ENTRY (0x0103)  // 1.3
+
+// Minimum firmware version that honours the LAYER_HAPTIC_CONFIG range and snap
+// bytes (see HAPTIC_RANGE_* below). Older firmware ignores a 7-byte write
+// completely, so a host MUST check this before sending one.
+#define FW_VERSION_HAPTIC_RANGE (0x0106)  // 1.6
 
 
 /*
@@ -117,7 +122,7 @@
  * -----|---------------------|---------|------|------------
  * 0x0E | LAYER_TARGET        | R/W     | -    | Layer restore position + optional speed (see below)
  * -----|---------------------|---------|------|------------
- * 0x0F | LAYER_HAPTIC_CONFIG | R/W     | -    | Layer haptic config (layer-addressed, u16)
+ * 0x0F | LAYER_HAPTIC_CONFIG | R/W     | -    | Layer haptic config (layer-addressed, see below)
  * -----|---------------------|---------|------|------------
  * 0x10 | ENTER_BOOTLOADER    | W       | u32  | Write ENTER_BOOTLOADER_MAGIC to reboot into the I2C bootloader
  * -----|---------------------|---------|------|------------
@@ -147,6 +152,14 @@
  *   [0x0E, layer, position, speed] - move no faster than this
  * Three-byte writes behave exactly as before, so this is backwards compatible
  * and does not change the protocol version. See LAYER_SPEED below.
+ *
+ * LAYER_HAPTIC_CONFIG (0x0F): a layer's haptic config is the 16-bit word
+ * (mode, detent count, strength) plus its range and snap point:
+ *   [0x0F, layer, cfg_hi, cfg_lo, start, end, snap]  - see HAPTIC_RANGE below
+ *   [0x0F, layer, cfg_hi, cfg_lo]                    - full range, centred snap
+ * The range and snap travel as trailing bytes only so that firmware and hosts
+ * predating them keep working. A read returns [cfg_hi, cfg_lo, start, end,
+ * snap]; a host that reads only the first 2 bytes sees what it always did.
  * - All multi-byte values are big-endian (MSB first)
  *
  * v5 Breaking Changes from v4:
@@ -381,3 +394,41 @@ enum HapticMode : uint8_t {
 #define HAPTIC_DETENT_STRENGTH_bm   (((1U << HAPTIC_DETENT_STRENGTH_bs) - 1) << HAPTIC_DETENT_STRENGTH_bp)
 
 // Reserved: 6 bits at position 10-15 (must be 0)
+
+/*
+ * Haptic range and snap point (firmware 1.6+, FW_VERSION_HAPTIC_RANGE).
+ *
+ * Optional trailing bytes on a LAYER_HAPTIC_CONFIG write:
+ *
+ *   start, end  The span the haptics work over, in the same 0-255 position
+ *               units as LAYER_TARGET. Detents are spaced evenly from start to
+ *               end inclusive, and magnetic ends sit at start and end instead
+ *               of at the travel limits. Outside the span the fader is pulled
+ *               back to the nearer end, so it also acts as a soft end stop.
+ *               Must satisfy start < end, or the whole write is rejected.
+ *
+ *   snap        Where between two adjacent detents the pull flips from the
+ *               lower detent to the upper one, as a fraction of the gap
+ *               measured from the lower (position 0) side, in 1/256ths.
+ *               HAPTIC_SNAP_CENTER (128) is the midpoint - the behaviour of
+ *               firmware before 1.6. 77 flips at ~30%: a short push away from
+ *               the lower detent, a long one away from the upper. Must be
+ *               1-255, or the whole write is rejected. Detents mode only.
+ *
+ * The snap point is a fixed position, not hysteresis: the firmware keeps no
+ * state about which detent the fader came from, so dragging back and forth
+ * across it simply flips the pull each way. A host wanting a short throw in
+ * both directions (a two-detent light switch, say) moves it itself: snap ~77
+ * while the fader is below ~70%, and ~179 once it has passed 70% - i.e. move
+ * the snap point only once the fader is past the OTHER one, which keeps the
+ * pair stable.
+ *
+ * A 4-byte write resets the layer to HAPTIC_RANGE_START_DEFAULT,
+ * HAPTIC_RANGE_END_DEFAULT and HAPTIC_SNAP_CENTER - unlike the LAYER_TARGET
+ * speed byte, which a short write leaves as stored. A haptic config is a
+ * complete description of the layer's feel, so a host that knows nothing of
+ * these bytes always gets the behaviour it expects.
+ */
+#define HAPTIC_RANGE_START_DEFAULT (0)
+#define HAPTIC_RANGE_END_DEFAULT   (255)
+#define HAPTIC_SNAP_CENTER         (128)

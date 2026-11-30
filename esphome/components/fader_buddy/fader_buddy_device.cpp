@@ -202,6 +202,15 @@ bool FaderBuddyDevice::write_layer_haptic_config(uint8_t layer, uint8_t mode, ui
   return write(b, sizeof(b), attempts, retry_delay_ms);
 }
 
+bool FaderBuddyDevice::write_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count,
+                                                 uint8_t detent_strength, uint8_t range_start, uint8_t range_end,
+                                                 uint8_t snap, uint8_t attempts, uint32_t retry_delay_ms) const {
+  uint16_t config = encode_haptic_config(mode, detent_count, detent_strength);
+  uint8_t b[] = {REG_LAYER_HAPTIC_CONFIG, layer, (uint8_t) (config >> 8), (uint8_t) (config & 0xFF),
+                 range_start, range_end, snap};
+  return write(b, sizeof(b), attempts, retry_delay_ms);
+}
+
 bool FaderBuddyDevice::enter_bootloader(uint8_t attempts, uint32_t retry_delay_ms) const {
   uint8_t b[5] = {
       REG_ENTER_BOOTLOADER,

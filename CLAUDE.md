@@ -350,6 +350,13 @@ The FaderBuddy acts as an I2C peripheral with a configurable address (base 0x20 
   255 included - a 3-byte write leaves the layer's *stored* speed in place rather than
   moving at full speed. Send 3 bytes only to firmware predating the byte, which ignores
   a 4-byte write entirely
+- **Haptic range and snap**: a layer's haptic config is the 16-bit word plus its range
+  start, range end (0-255 positions) and detent snap point (1/256ths of a gap, 128 =
+  nearest detent), held together per layer (`LayerHaptic` in the firmware). On the wire
+  the last three are trailing bytes of `LAYER_HAPTIC_CONFIG` (0x0F), only so that older
+  firmware and hosts keep working: firmware 1.6+ (`FW_VERSION_HAPTIC_RANGE`); older
+  firmware ignores a 7-byte write. Unlike the speed byte, a 4-byte write resets them to
+  their defaults. See `HAPTIC_RANGE_*` in `i2c_data.h`
 - **Firmware version** (0x11): `REG_FW_VERSION`, a packed `(major << 8) | minor` u16, distinct
   from the protocol version at 0x00. Hosts feature-detect on this; firmware predating it reads
   back as 0xFFFF. The protocol version is only bumped when an existing register's wire format
