@@ -162,10 +162,11 @@ uint16_t input_calib_max = 1010;
 int16_t target_adc = 512;
 uint8_t current_register = REG_VERSION;  // Track which register was last accessed
 
-// Haptic configuration storage
-uint16_t haptic_config = 0;  // Bit-packed haptic configuration register (currently active layer's config)
-
-// One layer's haptic feel: everything a LAYER_HAPTIC_CONFIG write sets.
+// One layer's haptic config: everything a LAYER_HAPTIC_CONFIG write sets. The
+// range and snap point are as much a part of it as the mode and strength;
+// they only arrive in trailing bytes because older firmware predates them.
+// The haptics always run from layer_haptics[active_layer] - there is no
+// separate active copy to keep in step.
 struct LayerHaptic {
   uint16_t config;  // bit-packed HAPTIC_* mode, detent count and strength
   uint8_t start;    // haptic range start, 0-255 position (see HAPTIC_RANGE_*)
@@ -809,9 +810,6 @@ void apply_layer_change(uint8_t new_layer) {
   apply_move_speed(layer_speeds[new_layer]);
   begin_remote_move();
 
-  // Load new layer's haptic config
-  haptic_config = layer_haptics[new_layer].config;
-
   pending_layer_change = 0xFF;
   active_layer = new_layer;
 }
@@ -837,8 +835,9 @@ void write_layer_target(uint8_t layer, uint8_t target) {
   }
 }
 
-// Write haptic configuration to a specific layer (16-bit format, plus the
-// range and snap bytes - defaults when the host sent the 4-byte form)
+// Write a layer's haptic config (range and snap are their defaults when the
+// host sent the 4-byte form). A write to the active layer takes effect on the
+// next haptics tick, even during MODE_INPUT_ACTIVE.
 void write_layer_haptic_config(uint8_t layer, const LayerHaptic &haptic) {
   if (layer > 7) return;
   uint16_t config = haptic.config;
@@ -855,13 +854,7 @@ void write_layer_haptic_config(uint8_t layer, const LayerHaptic &haptic) {
     }
   }
 
-  // Store config for layer
   layer_haptics[layer] = haptic;
-
-  // If active layer, apply immediately (even during MODE_INPUT_ACTIVE)
-  if (layer == active_layer) {
-    haptic_config = config;
-  }
 }
 
 // Fold every completed free-running ADC1 conversion into the position filter.
@@ -1122,14 +1115,14 @@ void motor_update() {
         }
         set_mode(Mode::MODE_INPUT_IDLE);
       } else {
-        // Haptics - extract current mode from haptic_config
-        HapticMode haptic_mode = static_cast<HapticMode>((haptic_config & HAPTIC_MODE_bm) >> HAPTIC_MODE_bp);
+        // Haptics, from the active layer's config
+        const LayerHaptic &h = layer_haptics[active_layer];
+        HapticMode haptic_mode = static_cast<HapticMode>((h.config & HAPTIC_MODE_bm) >> HAPTIC_MODE_bp);
 
-        int16_t limit = get_strength_max_pwm((haptic_config & HAPTIC_DETENT_STRENGTH_bm) >> HAPTIC_DETENT_STRENGTH_bp);
+        int16_t limit = get_strength_max_pwm((h.config & HAPTIC_DETENT_STRENGTH_bm) >> HAPTIC_DETENT_STRENGTH_bp);
 
         // The layer's haptic range in ADC units. Mapped every tick rather than
         // when the config is written, so it follows a recalibration.
-        const LayerHaptic &h = layer_haptics[active_layer];
         uint16_t lo = position_to_adc(h.start);
         uint16_t hi = position_to_adc(h.end);
 
@@ -1144,7 +1137,7 @@ void motor_update() {
             motor_coast();
           }
         } else if (haptic_mode == HAPTIC_DETENTS) {
-          uint8_t detent_count = (haptic_config & HAPTIC_DETENT_COUNT_bm) >> HAPTIC_DETENT_COUNT_bp;
+          uint8_t detent_count = (h.config & HAPTIC_DETENT_COUNT_bm) >> HAPTIC_DETENT_COUNT_bp;
           haptic_pull(get_detent_position(detent_count, lo, hi, h.snap, input_ewma), limit);
         } else {
           // No haptics for NO_HAPTICS mode
@@ -1264,9 +1257,6 @@ void setup() {
   active_layer = 0;
   pending_layer_change = 0xFF;  // No pending change
   queried_layer = 0;
-
-  // Load active layer's haptic config into global haptic_config
-  haptic_config = layer_haptics[0].config;
 
   setup_i2c();
 

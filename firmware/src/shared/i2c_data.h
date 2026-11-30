@@ -122,7 +122,7 @@
  * -----|---------------------|---------|------|------------
  * 0x0E | LAYER_TARGET        | R/W     | -    | Layer restore position + optional speed (see below)
  * -----|---------------------|---------|------|------------
- * 0x0F | LAYER_HAPTIC_CONFIG | R/W     | -    | Layer haptic config + optional range/snap (see below)
+ * 0x0F | LAYER_HAPTIC_CONFIG | R/W     | -    | Layer haptic config (layer-addressed, see below)
  * -----|---------------------|---------|------|------------
  * 0x10 | ENTER_BOOTLOADER    | W       | u32  | Write ENTER_BOOTLOADER_MAGIC to reboot into the I2C bootloader
  * -----|---------------------|---------|------|------------
@@ -153,11 +153,13 @@
  * Three-byte writes behave exactly as before, so this is backwards compatible
  * and does not change the protocol version. See LAYER_SPEED below.
  *
- * LAYER_HAPTIC_CONFIG (0x0F) accepts OPTIONAL trailing range and snap bytes:
- *   [0x0F, layer, cfg_hi, cfg_lo]                    - full range, centred snap
+ * LAYER_HAPTIC_CONFIG (0x0F): a layer's haptic config is the 16-bit word
+ * (mode, detent count, strength) plus its range and snap point:
  *   [0x0F, layer, cfg_hi, cfg_lo, start, end, snap]  - see HAPTIC_RANGE below
- * and a read returns [cfg_hi, cfg_lo, start, end, snap]; a host that reads only
- * the first 2 bytes sees exactly what it always did.
+ *   [0x0F, layer, cfg_hi, cfg_lo]                    - full range, centred snap
+ * The range and snap travel as trailing bytes only so that firmware and hosts
+ * predating them keep working. A read returns [cfg_hi, cfg_lo, start, end,
+ * snap]; a host that reads only the first 2 bytes sees what it always did.
  * - All multi-byte values are big-endian (MSB first)
  *
  * v5 Breaking Changes from v4:
