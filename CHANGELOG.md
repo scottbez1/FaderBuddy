@@ -178,7 +178,7 @@ layer-addressed registers.
   the defaults log a warning and the fader keeps the full range and centred
   detents. With `invert: true` the range and snap point are mirrored, so they
   stay in the host's frame. See "Light switch" in ABOUT_ESPHOME_INTEGRATION.md.
-- The packaged fader firmware is unchanged (1.5) until 1.6 is released.
+- Packages firmware v1.6
 
 ### 0.6.0
 

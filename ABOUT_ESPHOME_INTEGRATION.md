@@ -550,8 +550,10 @@ git tag releases/firmware/v1.3 && git push origin releases/firmware/v1.3
 ```
 
 CI builds the image, checks that the tag matches the firmware's `FW_VERSION`,
-attaches `fader_buddy_app_v1.3.bin` to the release, and prints the
-`KNOWN_FIRMWARE` line to add to the component.
+and prints the `KNOWN_FIRMWARE` line to add to the component. CI has no write
+access to the repo, so the release itself is created by hand: the run's job
+summary gives the `gh release create` command and release notes to use, with
+`fader_buddy_app_v1.3.bin` from the run's `firmware` artifact as the asset.
 
 ## Additional Resources
 
