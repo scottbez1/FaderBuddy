@@ -5,7 +5,7 @@
   "keywords": "fader, motor fader, i2c, haptics, esphome",
   "repository": {
     "type": "git",
-    "url": "https://github.com/scottbez1/motorFader.git"
+    "url": "https://github.com/scottbez1/FaderBuddy.git"
   },
   "authors": [
     {

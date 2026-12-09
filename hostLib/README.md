@@ -1,6 +1,6 @@
 # FaderBuddyHost
 
-Host-side driver for [FaderBuddy](https://github.com/scottbez1/motorFader)
+Host-side driver for [FaderBuddy](https://github.com/scottbez1/FaderBuddy)
 motorized faders over I2C. It is what the ESPHome component and the production
 test jig are built on, and can be used directly from any Arduino or PlatformIO
 project.

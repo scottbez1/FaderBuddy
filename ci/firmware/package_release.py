@@ -60,7 +60,7 @@ def release_instructions(version, sha256, asset_name):
     """
     run_url = "%s/%s/actions/runs/%s" % (
         os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
-        os.environ.get("GITHUB_REPOSITORY", "scottbez1/motorFader"),
+        os.environ.get("GITHUB_REPOSITORY", "scottbez1/FaderBuddy"),
         os.environ.get("GITHUB_RUN_ID", "<run id>"))
     facts = (
         "| | |\n"
