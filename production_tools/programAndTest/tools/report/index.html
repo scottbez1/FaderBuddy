@@ -96,7 +96,8 @@
     font-size: 13.5px; line-height: 1.5; color: var(--ink-dim);
   }
   .card li:last-child { border-bottom: 0; }
-  .card li b { color: var(--ink); font-weight: 600; }
+  .card li b { display: block; color: var(--ink); font-weight: 600; }
+  .card li .detail { display: block; margin-top: 2px; font-size: 13px; color: var(--ink-faint); }
 
   footer {
     margin-top: 34px; padding-top: 18px; border-top: 1px solid var(--rule);
@@ -114,14 +115,14 @@
   </header>
 
   <section class="intro">
-    <p>Every FaderBuddy board sold by Bezek Labs LLC is tested on a real 60&nbsp;mm motor fader before it
-    ships.</p>
-    <p>The board drops into the fixture and a clamp presses it down onto pogo
-    pins. Those pins carry power, the fader&rsquo;s motor and position wiring,
-    and the I2C lines. From there the fixture programs the board, then talks to
-    it the same way your own controller will.</p>
-    <p>As the board is tested, the ESP32 host records and validates its behavior, which ultimately gets
-      archived as a test report; see a (real) test report <a href="https://qc.bezeklabs.com/faderbuddy/304C55334A55F8FF4126-E342C59689A13208A33F27F0224DE903">here</a>.
+    <p>Every FaderBuddy board sold by Bezek Labs LLC goes through a rigorous testing process before it ships
+      to make sure you can start building right away.</p>
+    <p>The test jig connects the FaderBuddy to a real 60mm fader, powers it up, uploads firmware, and
+      validates all functionality end-to-end: I2C comms, motor control, ADC, LEDs, and even capacitive touch sensing.</p>
+    <p>As the board is tested, the results - identified by the microcontroller's
+      factory serial number - are archived and a link to the individual final report is included as a QR code on the
+      static shielding bag.</p>
+    <p>Check out a real test report <a href="https://qc.bezeklabs.com/faderbuddy/304C55334A55F8FF4126-E342C59689A13208A33F27F0224DE903">here</a>.
     </p>
   </section>
 
@@ -129,42 +130,22 @@
     <div class="frame">
       <iframe width="315" height="560" src="https://youtube.com/embed/5sbmJvvfaAw" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
     </div>
-    <div class="caption">One board going through the whole test.</div>
+    <div class="caption">A full test run of one board.</div>
   </div>
 
   <h2>What gets tested</h2>
   <div class="card">
     <ul>
-      <li>Current draw and supply voltage on both power rails</li>
-      <li>The power LED and the status LED</li>
-      <li>Programming the chip, and updating its firmware over I2C</li>
-      <li>Motor movement, position feedback, and self-calibration</li>
-      <li>Touch sensing on the fader cap</li>
-    </ul>
-  </div>
-
-  <h2>What&rsquo;s in the fixture</h2>
-  <div class="card">
-    <ul>
-      <li><b>A real motor fader.</b> A Soundwell 60&nbsp;mm unit, the same part the
-      board is made for. Nothing is simulated.</li>
-      <li><b>Pogo pins.</b> One set connects the board to the fader. Another set
-      connects its I2C pins to the test host.</li>
-      <li><b>An ESP32.</b> This is the host for the test. It sends commands to the
-      board, reads back what happened, and decides pass or fail.</li>
-      <li><b>A servo and a spring metal contact.</b> The servo swings the contact
-      onto the fader cap and off again. That is how the touch sensing gets
-      tested, in place of a finger.</li>
-      <li><b>An INA3221 power meter.</b> Watches current and voltage on the
-      3.3&nbsp;V and 5&nbsp;V supplies throughout the test.</li>
-      <li><b>Polyfuses on both supplies.</b> A board with a short circuit trips
-      them instead of damaging the fixture.</li>
-      <li><b>An Adafruit UPDI Friend.</b> Loads the bootloader onto a blank
-      chip.</li>
-      <li><b>An Adafruit CH334F USB hub.</b> Puts the test host and the programmer
-      on one cable to the computer.</li>
-      <li><b>A thermal printer.</b> Prints the label for each board that
-      passes, using a protocol reverse-engineered from the vendor&rsquo;s browser extension.</li>
+      <li><b>Current draw and supply voltage on both power rails</b>
+        <span class="detail">Measured on the 3.3&nbsp;V and 5&nbsp;V rails for the whole test.</span></li>
+      <li><b>The power LED and the status LED</b>
+        <span class="detail">Photodiodes check that the power LED is on and the status LED blinks.</span></li>
+      <li><b>Programming the chip via UPDI, and updating its firmware over the I2C bootloader</b>
+        <span class="detail">The bootloader gets flashed first, then the firmware gets updated over I2C, same as a real update in the field.</span></li>
+      <li><b>Motor movement, position feedback, and fader self-calibration</b>
+        <span class="detail">Done on a real 60&nbsp;mm motor fader, driven through its full range.</span></li>
+      <li><b>Touch sensing on the fader cap</b>
+        <span class="detail">A servo taps a metal contact onto the fader cap to simulate a capacitive finger touch.</span></li>
     </ul>
   </div>
 
