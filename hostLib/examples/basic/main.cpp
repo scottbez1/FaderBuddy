@@ -10,13 +10,11 @@
 
 #include <FaderBuddyHost.h>
 
-using namespace faderbuddy;
+faderbuddy::WireTransport transport(Wire, 0x20);  // 0x20 + the board's address jumpers
+faderbuddy::ArduinoPlatform platform(&Serial, faderbuddy::LogLevel::INFO);
+faderbuddy::FaderBuddy fader(transport, platform);
 
-WireTransport transport(Wire, 0x20);  // 0x20 + the board's address jumpers
-ArduinoPlatform platform(&Serial, LogLevel::INFO);
-FaderBuddy fader(transport, platform);
-
-class Events : public FaderBuddyListener {
+class Events : public faderbuddy::FaderBuddyListener {
   void on_manual_move(uint8_t position, uint8_t layer) override {
     Serial.printf("moved to %u (layer %u)\n", position, layer);
   }

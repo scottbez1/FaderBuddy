@@ -82,6 +82,9 @@ Here's what firmware updates look like:
 [Screencast from 2026-09-26 15-10-06.webm](https://github.com/user-attachments/assets/42ae8efa-67ab-416a-ac13-be791ac7859f)
 
 
+If you'd like to use FaderBuddy with a project without ESPHome, see [ABOUT_HOSTLIB.md](ABOUT_HOSTLIB.md), which documents the FaderBuddyHost library.
+
+
 ## Getting Started
 What you need:
 - **60mm motorized fader**: Behringer MF60T faders (sold in 5-packs as replacement parts) from music/AV retailers like [Sweetwater](https://www.sweetwater.com/store/detail/MOTORFADER--behringer-mf60t-motorized-faders-set-of-5-for-motor-controllers) or [Amazon](https://www.amazon.com/Behringer-MOTOR-High-Performance-Faders-Keyboards/dp/B01DT827IC) - these appear to be manufactured by Soundwell
@@ -181,6 +184,8 @@ The results are stored on the FaderBuddy in flash, so you only need to do this o
 ## About the Board Design
 The most plug-and-play option (if you're in the US) is to buy the FaderBuddy PCBs [pre-assembled from the Bezek Labs store](https://bezeklabs.etsy.com/listing/4506790932), which come with firmware already flashed, the hardware tested, and it helps support this project and future development!
 
+Learn more about how every board is fully tested with real hardware at Bezek Labs [here](https://qc.bezeklabs.com/faderbuddy/index.html).
+
 To fabricate or assemble the PCBs yourself, see [ABOUT_PCB_FABRICATION.md](ABOUT_PCB_FABRICATION.md) for more info on ordering.
 
 **Hardware details:**
@@ -223,7 +228,7 @@ If you don't want to print your own, you can purchase these 2-color single-piece
 </a>
 
 ## Firmware, I2C interface, and Layers
-The FaderBuddy firmware internally handles the closed loop motor control, presenting a [simple I2C interface](firmware/src/shared/i2c_data.h) that can be used to read the position and status of the board, command a movement to a position, and configure haptic feedback. This I2C interface is wrapped up in the ESPHome component, making it a great reference for how to interact with the protocol if you'd like to connect your FaderBuddy to something besides an ESP32 with ESPHome.
+The FaderBuddy firmware internally handles the closed loop motor control, presenting a [simple I2C interface](firmware/src/shared/i2c_data.h) that can be used to read the position and status of the board, command a movement to a position, and configure haptic feedback.
 
 - Programmable haptic-feedback modes:
   - Smooth operation (no detents)
@@ -236,10 +241,17 @@ fader position for that layer, and will apply that layer's haptic configuration.
 
 See [ABOUT_LAYERS.md](ABOUT_LAYERS.md) for more about layers and the I2C protocol.
 
+The easiest way to use the I2C interface is the [ESPHome component](#esphome-integration), which handles all of this for you. If you're not using ESPHome, the [FaderBuddyHost library](ABOUT_HOSTLIB.md) (the code the ESPHome component is built on) wraps the same protocol for Arduino or PlatformIO projects, and is a good reference if you're porting to another platform. Add it to your `platformio.ini` with:
+
+```ini
+lib_deps = scottbez1/FaderBuddyHost
+```
+
 ## Additional Documentation
 This README covers the basics, but there are a number of additional pages with more detailed documentation:
 
 - **[ABOUT_ESPHOME_INTEGRATION.md](ABOUT_ESPHOME_INTEGRATION.md)** - ESPHome setup and API reference
+- **[ABOUT_HOSTLIB.md](ABOUT_HOSTLIB.md)** - Using FaderBuddy from your own Arduino/PlatformIO code without ESPHome
 - **[ABOUT_LAYERS.md](ABOUT_LAYERS.md)** - Layer architecture and implementation details
 - **[ABOUT_MF60T_LOW_PROFILE_MOD.md](ABOUT_MF60T_LOW_PROFILE_MOD.md)** - Optional instructions for modifying the MF60T faders so they can fit in smaller areas
 - **[ABOUT_PCB_FABRICATION.md](ABOUT_PCB_FABRICATION.md)** - How to order and assemble your own FaderBuddy boards directly
@@ -251,6 +263,7 @@ This README covers the basics, but there are a number of additional pages with m
 FaderBuddy/
 ├── electronics/         # KiCad PCB design files
 ├── firmware/            # ATtiny1616 firmware source (PlatformIO)
+├── hostLib/             # FaderBuddyHost: host-side C++ library (Arduino/PlatformIO)
 ├── esphome/             # ESPHome custom component
 │   ├── components/      # Component source code
 │   └── examples/        # Example configurations
