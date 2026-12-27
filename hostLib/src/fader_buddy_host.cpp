@@ -371,7 +371,8 @@ bool FaderBuddy::read_sensor_data_() {
       }
       status_changed = true;
     } else if (s.mode == MODE_ERROR) {
-      FB_LOGW("Fader latched MODE_ERROR. Check for an obstruction before clearing the error.");
+      FB_LOGW("Fader latched MODE_ERROR (a move did not reach its target). "
+              "Position commands are ignored until the error is cleared.");
       if (calibration_status_ == CALIBRATION_REQUESTED) {
         calibration_status_ = CALIBRATION_START_UNCONFIRMED;
       }
@@ -617,6 +618,9 @@ void FaderBuddy::run_self_calibration(bool bus_busy) {
     calibration_request_note_ = "Already calibrating";
   } else if (!device_.self_calibrate(APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS)) {
     calibration_request_note_ = "Calibration command could not be sent";
+    FB_LOGE("Failed to write self-calibration command");
+    notify_status_changed_();
+    return;
   } else {
     calibration_request_note_ = nullptr;
     calibration_status_ = CALIBRATION_REQUESTED;

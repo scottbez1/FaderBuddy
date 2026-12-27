@@ -354,8 +354,8 @@ Each fader creates two diagnostic text sensors automatically:
   `Firmware 1.3 - update to 1.4 available`, `Not responding`, or progress
   during an update. It also reports movement lockouts and self-calibration:
   whether the request was blocked or sent, whether the fader confirmed it was
-  calibrating, and the result. `Endpoints calibrated; using default motor tuning`
-  means the endpoint sweep worked but the motor measurement could not be used.
+  calibrating, and the result. `Calibration incomplete` means the endpoint sweep
+  worked but the motor measurement could not be used.
   `Start not confirmed` or `result not confirmed` means ESPHome could not verify
   what happened, not that the calibration necessarily failed.
 
@@ -446,7 +446,7 @@ installed` on its status sensor, and is recovered by installing the
 - In a bidirectional setup, slow devices such as Zigbee lights can cause Home Assistant to queue brightness updates. These may move the fader after you let go, replaying your input. Rate limiting reduces this backlog.
 
 **Fader doesn't move to commanded position:**
-- If **Status** says `Error: movement locked`, check for an obstruction or a
+- If **Status** shows `Error: movement locked`, check for an obstruction or a
   loose motor or potentiometer connection, then press **Clear Error**. The fader
   won't retry the failed move, and the warning stays until the fader confirms
   recovery. If it locks again, investigate the cause before clearing it again.

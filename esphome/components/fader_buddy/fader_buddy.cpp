@@ -182,8 +182,11 @@ void FaderBuddy::on_firmware_update_result(bool success, const char *error) {
   if (attempt_finished) {
     holds_bus_ = false;
     s_update_in_progress = false;
-    firmware_activity_ = success ? std::string() : std::string("Update failed: ") + error;
+    firmware_activity_.clear();
     publish_firmware_state_();
+    if (!success && this->status_text_sensor_ != nullptr) {
+      this->status_text_sensor_->publish_state(status_text_() + " - update failed: " + error);
+    }
   }
   on_firmware_update_result_->trigger(success, std::string(error));
 }
@@ -239,21 +242,10 @@ std::string FaderBuddy::firmware_version_string_() const {
 }
 
 std::string FaderBuddy::status_text_() const {
-  std::string text;
-  if (fader_.is_error_locked()) {
-    text = "Error: movement locked. Check travel, then Clear Error - ";
-  }
-  if (update_pending_) {
-    text += "Update pending";
-  } else if (holds_bus_ && !firmware_activity_.empty()) {
-    text += firmware_activity_;
-  } else {
-    text += firmware_status_text_();
-    if (!firmware_activity_.empty()) {
-      text += " - " + firmware_activity_;
-    }
-  }
-  switch (fader_.get_calibration_status()) {
+  const bool updating = holds_bus_ && !firmware_activity_.empty();
+  std::string text = update_pending_ ? "Update pending" : (updating ? firmware_activity_ : firmware_status_text_());
+  const auto calibration = fader_.get_calibration_status();
+  switch (update_pending_ || updating ? ::faderbuddy::FaderBuddy::CALIBRATION_UNKNOWN : calibration) {
     case ::faderbuddy::FaderBuddy::CALIBRATION_UNKNOWN:
       break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_NEEDED:
@@ -269,10 +261,10 @@ std::string FaderBuddy::status_text_() const {
       text += " - calibration succeeded";
       break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_MOTOR_DEFAULTS:
-      text += " - endpoints calibrated; using default motor tuning";
+      text += " - calibration incomplete: motor measurement failed, using default motor tuning";
       break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_FAILED:
-      text += " - calibration failed: no usable travel; check wiring";
+      text += " - calibration failed: no fader travel detected, check motor and potentiometer wiring";
       break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_START_UNCONFIRMED:
       text += " - calibration start not confirmed";
@@ -280,6 +272,9 @@ std::string FaderBuddy::status_text_() const {
     case ::faderbuddy::FaderBuddy::CALIBRATION_RESULT_UNCONFIRMED:
       text += " - calibration result not confirmed";
       break;
+  }
+  if (fader_.is_error_locked()) {
+    text += " - Error: movement locked. Check travel, then Clear Error";
   }
   if (const char *note = fader_.get_calibration_request_note()) {
     text += " - ";
