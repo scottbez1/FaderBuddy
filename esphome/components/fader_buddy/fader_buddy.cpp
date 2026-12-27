@@ -101,6 +101,7 @@ void FaderBuddy::dump_config() {
   }
   LOG_TEXT_SENSOR("  ", "Serial Number", this->serial_text_sensor_);
   LOG_TEXT_SENSOR("  ", "Status", this->status_text_sensor_);
+  LOG_BINARY_SENSOR("  ", "Error", this->error_binary_sensor_);
 
   LOG_UPDATE_INTERVAL(this);
 }
@@ -117,6 +118,9 @@ void FaderBuddy::on_serial_number(const char *serial) {
 
 void FaderBuddy::on_status_changed() {
   this->publish_firmware_state_();
+  if (this->error_binary_sensor_ != nullptr) {
+    this->error_binary_sensor_->publish_state(fader_.is_error_locked());
+  }
   // ESPHome never calls loop() or update() on a failed component, which is
   // right for a fader whose protocol is too old to talk to at all - but only
   // for that. A fader that merely isn't answering stays live, so the library
@@ -231,6 +235,9 @@ std::string FaderBuddy::status_text_() const {
     case ::faderbuddy::FaderBuddy::CALIBRATION_NEEDED:
       text += " - motor not calibrated, run Self Calibration";
       break;
+    case ::faderbuddy::FaderBuddy::CALIBRATION_REQUESTED:
+      text += " - calibration requested";
+      break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_RUNNING:
       text += " - calibrating";
       break;
@@ -242,6 +249,9 @@ std::string FaderBuddy::status_text_() const {
       break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_FAILED:
       text += " - calibration failed: no fader travel detected, check motor and potentiometer wiring";
+      break;
+    case ::faderbuddy::FaderBuddy::CALIBRATION_NOT_STARTED:
+      text += " - calibration did not start";
       break;
   }
   return text;

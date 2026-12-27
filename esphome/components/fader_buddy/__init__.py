@@ -20,19 +20,19 @@ import requests
 from esphome import automation, external_files
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import button, i2c, update
+from esphome.components import binary_sensor, button, i2c, update
 
 # Aliased: importing the sibling `text_sensor.py` platform module binds it as an
 # attribute of this package, which would shadow a plain `text_sensor` name here.
 from esphome.components import text_sensor as core_text_sensor
-from esphome.const import CONF_ID, CONF_MODE, CONF_NAME
+from esphome.const import CONF_ID, CONF_MODE, CONF_NAME, DEVICE_CLASS_PROBLEM
 
 MULTI_CONF = True
 DEPENDENCIES = ["i2c"]
 # Loading `update` costs nothing when unused: USE_UPDATE, which gates all of the
 # update entity code, is only defined once an update entity is registered, and
 # that only happens for a fader with a firmware image.
-AUTO_LOAD = ["button", "text_sensor", "update"]
+AUTO_LOAD = ["binary_sensor", "button", "text_sensor", "update"]
 
 DOMAIN = "fader_buddy"
 
@@ -268,6 +268,9 @@ FaderBuddy = fader_buddy_ns.class_("FaderBuddy", cg.PollingComponent, i2c.I2CDev
 SelfCalibrationButton = fader_buddy_ns.class_(
     "SelfCalibrationButton", button.Button, cg.Parented.template(FaderBuddy)
 )
+ClearErrorButton = fader_buddy_ns.class_(
+    "ClearErrorButton", button.Button, cg.Parented.template(FaderBuddy)
+)
 FaderBuddyUpdate = fader_buddy_ns.class_(
     "FaderBuddyUpdate", update.UpdateEntity, cg.Parented.template(FaderBuddy)
 )
@@ -348,6 +351,8 @@ CONF_SERIAL_NUMBER = "serial_number"
 CONF_STATUS = "status"
 CONF_FIRMWARE_VERSION = "firmware_version"
 CONF_SELF_CALIBRATION = "self_calibration"
+CONF_CLEAR_ERROR = "clear_error"
+CONF_ERROR = "error"
 CONF_FIRMWARE_UPDATE = "firmware_update"
 
 # Diagnostic text sensors the hub creates itself, so a bare fader_buddy block
@@ -359,11 +364,18 @@ AUTO_TEXT_SENSORS = {
     CONF_STATUS: ("Status", "mdi:information-outline"),
 }
 
+# On while the fader is locked in MODE_ERROR, so an automation can alert on it.
+# No icon: Home Assistant picks one from the problem device class and state.
+AUTO_BINARY_SENSORS = {
+    CONF_ERROR: ("Error", None),
+}
+
 # Buttons the hub creates itself, same deal. Self calibration ties the fader up
 # for seconds while it sweeps the carriage, so it's entity_category "config"
 # rather than a control.
 AUTO_BUTTONS = {
     CONF_SELF_CALIBRATION: ("Self Calibration", "mdi:tune-vertical"),
+    CONF_CLEAR_ERROR: ("Clear Error", "mdi:lock-open-variant"),
 }
 
 # The firmware update entity. Only created for a fader with a firmware image
@@ -372,7 +384,7 @@ AUTO_UPDATES = {
     CONF_FIRMWARE_UPDATE: ("Firmware", "mdi:chip"),
 }
 
-AUTO_ENTITIES = {**AUTO_TEXT_SENSORS, **AUTO_BUTTONS, **AUTO_UPDATES}
+AUTO_ENTITIES = {**AUTO_TEXT_SENSORS, **AUTO_BINARY_SENSORS, **AUTO_BUTTONS, **AUTO_UPDATES}
 
 
 def _default_entity_names(config):
@@ -455,10 +467,19 @@ CONFIG_SCHEMA = cv.All(
             "now reported by the `firmware_update:` entity. If you need it as a text sensor "
             "(e.g. for a dashboard or LVGL), use `status:`, which includes the version."
         ),
+        cv.Optional(CONF_ERROR, default={}): binary_sensor.binary_sensor_schema(
+            device_class=DEVICE_CLASS_PROBLEM,
+            entity_category="diagnostic",
+        ),
         cv.Optional(CONF_SELF_CALIBRATION, default={}): button.button_schema(
             SelfCalibrationButton,
             entity_category="config",
             icon=AUTO_BUTTONS[CONF_SELF_CALIBRATION][1],
+        ),
+        cv.Optional(CONF_CLEAR_ERROR, default={}): button.button_schema(
+            ClearErrorButton,
+            entity_category="config",
+            icon=AUTO_BUTTONS[CONF_CLEAR_ERROR][1],
         ),
         # Only created when a firmware image is configured (see to_code).
         # Whether an update is available is decided on the device at runtime.
@@ -502,6 +523,8 @@ async def to_code(config):
     cg.add(var.set_serial_text_sensor(sens))
     sens = await core_text_sensor.new_text_sensor(config[CONF_STATUS])
     cg.add(var.set_status_text_sensor(sens))
+    sens = await binary_sensor.new_binary_sensor(config[CONF_ERROR])
+    cg.add(var.set_error_binary_sensor(sens))
 
     for key in AUTO_BUTTONS:
         btn = await button.new_button(config[key])

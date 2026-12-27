@@ -22,6 +22,8 @@ fader_buddy:
   - id: fader_buddy_ci
     address: 0x20
     firmware: none
+    clear_error:
+      name: "Clear Fader Error"
     layer_haptics:
       # Light switch: two detents, flipping 30% of the way up from the bottom.
       - layer: 0

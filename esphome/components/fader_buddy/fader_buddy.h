@@ -20,6 +20,7 @@
 #include <string>
 
 #include "esphome/core/component.h"
+#include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/button/button.h"
 #include "esphome/components/i2c/i2c.h"
 #include "esphome/components/text_sensor/text_sensor.h"
@@ -98,6 +99,7 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
     fader_.set_layer_haptic_config(layer, mode, detent_count, detent_strength, range_start, range_end, snap_point);
   }
   void run_self_calibration() { fader_.run_self_calibration(); }
+  void clear_error() { fader_.clear_error(); }
 
   // Configuration, from codegen
   void set_invert(bool invert) { fader_.set_invert(invert); }
@@ -127,6 +129,8 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
   // Diagnostic text sensor: firmware version, "not responding", a required
   // UPDI reflash, or update progress.
   void set_status_text_sensor(text_sensor::TextSensor *s) { status_text_sensor_ = s; }
+  // Problem binary sensor: on while the fader is locked in MODE_ERROR.
+  void set_error_binary_sensor(binary_sensor::BinarySensor *s) { error_binary_sensor_ = s; }
 #ifdef USE_UPDATE
   void set_update_entity(FaderBuddyUpdate *u) { update_entity_ = u; }
 #endif
@@ -207,6 +211,7 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
 
   text_sensor::TextSensor *serial_text_sensor_{nullptr};
   text_sensor::TextSensor *status_text_sensor_{nullptr};
+  binary_sensor::BinarySensor *error_binary_sensor_{nullptr};
 #ifdef USE_UPDATE
   FaderBuddyUpdate *update_entity_{nullptr};
 #endif
@@ -233,6 +238,13 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
 class SelfCalibrationButton : public button::Button, public Parented<FaderBuddy> {
  protected:
   void press_action() override { this->parent_->run_self_calibration(); }
+};
+
+// Takes the fader out of MODE_ERROR. The failed move isn't retried, and the
+// Error binary sensor stays on until the next poll confirms recovery.
+class ClearErrorButton : public button::Button, public Parented<FaderBuddy> {
+ protected:
+  void press_action() override { this->parent_->clear_error(); }
 };
 
 template<typename... Ts> class SetActiveLayerAction : public Action<Ts...> {

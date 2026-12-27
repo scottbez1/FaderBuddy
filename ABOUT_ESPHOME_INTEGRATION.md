@@ -140,7 +140,9 @@ For additional complete working examples, see the `esphome/examples/` directory:
 - **firmware_update** (optional): Options for the auto-created firmware update entity. Not created with `firmware: none`. Config category.
 - **serial_number** (optional): Options for the auto-created serial number text sensor (`name`, `id`, `icon`, `internal`, …). Diagnostic category.
 - **status** (optional): Options for the auto-created status text sensor, which shows the firmware version, update availability, update progress and self-calibration results. Diagnostic category.
+- **error** (optional): Options for the auto-created Error binary sensor (device class `problem`), on while the fader is locked after a failed move or calibration. Diagnostic category.
 - **self_calibration** (optional): Options for the auto-created self-calibration button. Config category.
+- **clear_error** (optional): Options for the auto-created Clear Error button. Config category.
 
 ### Triggers
 
@@ -351,8 +353,9 @@ Each fader creates two diagnostic text sensors automatically:
   hex string, handy for identifying a specific board. Read once at startup.
 - **status** — the fader's state as text, e.g. `Firmware 1.4`,
   `Firmware 1.3 - update to 1.4 available`, `Not responding`, or progress
-  during an update. It also reports self-calibration: `calibrating` while it
-  runs, then whether it succeeded or failed (and why), and
+  during an update. It also reports self-calibration: `calibration requested`,
+  then `calibrating` while it runs and whether it succeeded or failed (and why),
+  or `calibration did not start` if the fader never began. It shows
   `motor not calibrated` at startup for a fader that has never been calibrated.
 
 Both take the standard ESPHome text sensor options, on the hub:
@@ -369,6 +372,12 @@ fader_buddy:
 
 The older `text_sensor: platform: fader_buddy` form was removed in component
 0.5.0; delete that block and set any overrides on the hub as above.
+
+Each fader also creates an **error** binary sensor (device class `problem`).
+It turns on when the fader latches an error - a move that didn't reach its
+target, or a failed self-calibration - and stops accepting position commands.
+Press **Clear Error** to unlock it; the sensor turns off once the fader confirms.
+Like the text sensors, it takes the standard options on the hub (`error:`).
 
 ## C++ API (for Lambdas)
 
@@ -388,8 +397,9 @@ id(my_fader).set_layer_haptic_config(layer, mode, detent_count, detent_strength)
 // ...optionally with range (0-255 positions) and snap point (fraction, 0.5 = nearest), firmware 1.6+
 id(my_fader).set_layer_haptic_config(layer, mode, detent_count, detent_strength, range_start, range_end, snap_point);
 
-// Calibration
+// Calibration and errors
 id(my_fader).run_self_calibration();
+id(my_fader).clear_error();  // unlock after a failed move; see the error binary sensor
 
 // Serial number (empty until read at startup)
 std::string serial = id(my_fader).get_serial_number();
@@ -442,8 +452,12 @@ installed` on its status sensor, and is recovered by installing the
 - In a bidirectional setup, slow devices such as Zigbee lights can cause Home Assistant to queue brightness updates. These may move the fader after you let go, replaying your input. Rate limiting reduces this backlog.
 
 **Fader doesn't move to commanded position:**
-- Run self-calibration: `fader_buddy.run_self_calibration`
-- Check that you're not in an error state (power cycle if needed)
+- If **Error** is on, check for an obstruction or a loose motor or
+  potentiometer connection, then press **Clear Error**. The failed move isn't
+  retried. If it locks again, find the cause before clearing it again.
+- Once **Error** is off, run **Self Calibration** (or
+  `fader_buddy.run_self_calibration`) if needed and read the result in **Status**.
+  The fader won't calibrate while locked; Status shows `calibration did not start`.
 
 ## Advanced: firmware updates
 

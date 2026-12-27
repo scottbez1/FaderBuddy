@@ -56,6 +56,8 @@ static const uint32_t UPDATE_TOUCH_WAIT_MS = 5000;
 // Retries for application register writes (moves, layers, haptics).
 static const uint8_t APP_WRITE_ATTEMPTS = 3;
 static const uint32_t APP_WRITE_RETRY_MS = 1;
+// How long a requested self-calibration has to show up as MODE_SELF_CALIBRATION.
+static const uint32_t CALIBRATION_START_WAIT_MS = 2000;
 
 FaderBuddy::FaderBuddy(Transport &transport, Platform &platform)
     : device_(transport, platform), platform_(platform), updater_(device_, this) {}
@@ -101,6 +103,13 @@ void FaderBuddy::poll() {
 
   if (!read_sensor_data_()) {
     FB_LOGW("Failed to read from sensor.");
+  }
+  // The fader ignores the request while in MODE_ERROR, and a write can be lost.
+  if (calibration_status_ == CALIBRATION_REQUESTED &&
+      static_cast<int32_t>(platform_.millis() - calibration_deadline_) >= 0) {
+    FB_LOGW("Self-calibration did not start%s", is_error_locked() ? ": clear the error first" : "");
+    calibration_status_ = CALIBRATION_NOT_STARTED;
+    notify_status_changed_();
   }
 }
 
@@ -171,7 +180,7 @@ void FaderBuddy::probe_and_init_(bool first_attempt) {
 
   read_serial_number_();
   read_firmware_version_();
-  if (read_motor_calibration_() == MOTOR_CAL_ABSENT) {
+  if (read_motor_calibration_() == MOTOR_CAL_ABSENT && calibration_status_ == CALIBRATION_UNKNOWN) {
     calibration_status_ = CALIBRATION_NEEDED;
     notify_status_changed_();
   }
@@ -329,11 +338,13 @@ bool FaderBuddy::read_sensor_data_() {
   if (s.mode != last_mode_) {
     Mode previous = last_mode_;
     last_mode_ = s.mode;
+    // Entering or leaving MODE_ERROR changes is_error_locked().
+    bool status_changed = previous == MODE_ERROR || s.mode == MODE_ERROR;
 
     if (s.mode == MODE_SELF_CALIBRATION) {
       FB_LOGI("Self-calibration started");
       calibration_status_ = CALIBRATION_RUNNING;
-      notify_status_changed_();
+      status_changed = true;
     } else if (previous == MODE_SELF_CALIBRATION) {
       if (s.mode == MODE_ERROR) {
         calibration_status_ = CALIBRATION_FAILED;
@@ -353,12 +364,15 @@ bool FaderBuddy::read_sensor_data_() {
           calibration_status_ = CALIBRATION_SUCCEEDED;
         }
       }
-      notify_status_changed_();
+      status_changed = true;
     } else if (s.mode == MODE_ERROR) {
       FB_LOGW("Fader latched MODE_ERROR (a move did not reach its target). "
               "Position commands are ignored until the error is cleared.");
     } else {
       FB_LOGD("Mode %d -> %d", previous, s.mode);
+    }
+    if (status_changed) {
+      notify_status_changed_();
     }
   }
 
@@ -584,8 +598,24 @@ uint8_t FaderBuddy::get_layer_default_speed(uint8_t layer) const {
 }
 
 void FaderBuddy::run_self_calibration() {
-  if (!device_.self_calibrate(APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS)) {
+  // Re-sending would restart the sweep.
+  if (last_mode_ == MODE_SELF_CALIBRATION) {
+    FB_LOGW("Self-calibration already running");
+    return;
+  }
+  if (device_.self_calibrate(APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS)) {
+    calibration_status_ = CALIBRATION_REQUESTED;
+    calibration_deadline_ = platform_.millis() + CALIBRATION_START_WAIT_MS;
+  } else {
     FB_LOGE("Failed to write self-calibration command");
+    calibration_status_ = CALIBRATION_NOT_STARTED;
+  }
+  notify_status_changed_();
+}
+
+void FaderBuddy::clear_error() {
+  if (!device_.clear_error()) {
+    FB_LOGE("Failed to write clear-error command");
   }
 }
 
