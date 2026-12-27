@@ -56,6 +56,8 @@ static const uint32_t UPDATE_TOUCH_WAIT_MS = 5000;
 // Retries for application register writes (moves, layers, haptics).
 static const uint8_t APP_WRITE_ATTEMPTS = 3;
 static const uint32_t APP_WRITE_RETRY_MS = 1;
+static const uint32_t CALIBRATION_START_WAIT_MS = 2000;
+static const uint32_t CALIBRATION_RESULT_WAIT_MS = 45000;
 
 FaderBuddy::FaderBuddy(Transport &transport, Platform &platform)
     : device_(transport, platform), platform_(platform), updater_(device_, this) {}
@@ -101,6 +103,13 @@ void FaderBuddy::poll() {
 
   if (!read_sensor_data_()) {
     FB_LOGW("Failed to read from sensor.");
+  }
+  if (static_cast<int32_t>(platform_.millis() - calibration_deadline_) >= 0 &&
+      (calibration_status_ == CALIBRATION_REQUESTED || calibration_status_ == CALIBRATION_RUNNING)) {
+    calibration_status_ = calibration_status_ == CALIBRATION_REQUESTED ? CALIBRATION_START_UNCONFIRMED
+                                                                      : CALIBRATION_RESULT_UNCONFIRMED;
+    calibration_request_note_ = nullptr;
+    notify_status_changed_();
   }
 }
 
@@ -171,7 +180,7 @@ void FaderBuddy::probe_and_init_(bool first_attempt) {
 
   read_serial_number_();
   read_firmware_version_();
-  if (read_motor_calibration_() == MOTOR_CAL_ABSENT) {
+  if (read_motor_calibration_() == MOTOR_CAL_ABSENT && calibration_status_ == CALIBRATION_UNKNOWN) {
     calibration_status_ = CALIBRATION_NEEDED;
     notify_status_changed_();
   }
@@ -329,12 +338,16 @@ bool FaderBuddy::read_sensor_data_() {
   if (s.mode != last_mode_) {
     Mode previous = last_mode_;
     last_mode_ = s.mode;
+    bool status_changed = previous == MODE_ERROR || s.mode == MODE_ERROR;
 
     if (s.mode == MODE_SELF_CALIBRATION) {
       FB_LOGI("Self-calibration started");
       calibration_status_ = CALIBRATION_RUNNING;
-      notify_status_changed_();
+      calibration_deadline_ = platform_.millis() + CALIBRATION_RESULT_WAIT_MS;
+      calibration_request_note_ = nullptr;
+      status_changed = true;
     } else if (previous == MODE_SELF_CALIBRATION) {
+      calibration_request_note_ = nullptr;
       if (s.mode == MODE_ERROR) {
         calibration_status_ = CALIBRATION_FAILED;
         FB_LOGE("Self-calibration failed: the endpoint sweep found no usable travel. "
@@ -345,20 +358,28 @@ bool FaderBuddy::read_sensor_data_() {
         // the motor measurement away if any pass of it was implausible, so a run
         // can end normally and still leave the fader on default tuning.
         FB_LOGI("Self-calibration complete");
-        if (read_motor_calibration_() == MOTOR_CAL_ABSENT) {
+        auto result = read_motor_calibration_();
+        if (result == MOTOR_CAL_ABSENT) {
           FB_LOGW("Self-calibration found the endpoints, but the motor measurement was "
                   "implausible and was discarded. The fader is using default motor tuning.");
           calibration_status_ = CALIBRATION_MOTOR_DEFAULTS;
-        } else {
+        } else if (result == MOTOR_CAL_PRESENT || !fw_supports_motor_cal(firmware_version_)) {
           calibration_status_ = CALIBRATION_SUCCEEDED;
+        } else {
+          calibration_status_ = CALIBRATION_RESULT_UNCONFIRMED;
         }
       }
-      notify_status_changed_();
+      status_changed = true;
     } else if (s.mode == MODE_ERROR) {
-      FB_LOGW("Fader latched MODE_ERROR (a move did not reach its target). "
-              "Position commands are ignored until the error is cleared.");
+      FB_LOGW("Fader latched MODE_ERROR. Check for an obstruction before clearing the error.");
+      if (calibration_status_ == CALIBRATION_REQUESTED) {
+        calibration_status_ = CALIBRATION_START_UNCONFIRMED;
+      }
     } else {
       FB_LOGD("Mode %d -> %d", previous, s.mode);
+    }
+    if (status_changed) {
+      notify_status_changed_();
     }
   }
 
@@ -583,10 +604,32 @@ uint8_t FaderBuddy::get_layer_default_speed(uint8_t layer) const {
   return layer_states_[layer].default_speed;
 }
 
-void FaderBuddy::run_self_calibration() {
-  if (!device_.self_calibrate(APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS)) {
-    FB_LOGE("Failed to write self-calibration command");
+void FaderBuddy::run_self_calibration(bool bus_busy) {
+  if (bus_busy || firmware_update_in_progress()) {
+    calibration_request_note_ = "Calibration blocked: firmware update pending or in progress";
+  } else if (awaiting_device_ || bootloader_resident_ || incompatible_) {
+    calibration_request_note_ = "Calibration blocked: fader application unavailable";
+  } else if (is_error_locked()) {
+    calibration_request_note_ = "Calibration blocked: clear the fader error first";
+  } else if (calibration_status_ == CALIBRATION_REQUESTED) {
+    calibration_request_note_ = "Calibration request already pending";
+  } else if (last_mode_ == MODE_SELF_CALIBRATION) {
+    calibration_request_note_ = "Already calibrating";
+  } else if (!device_.self_calibrate(APP_WRITE_ATTEMPTS, APP_WRITE_RETRY_MS)) {
+    calibration_request_note_ = "Calibration command could not be sent";
+  } else {
+    calibration_request_note_ = nullptr;
+    calibration_status_ = CALIBRATION_REQUESTED;
+    calibration_deadline_ = platform_.millis() + CALIBRATION_START_WAIT_MS;
   }
+  if (calibration_request_note_ != nullptr) {
+    FB_LOGW("%s", calibration_request_note_);
+  }
+  notify_status_changed_();
+}
+
+bool FaderBuddy::clear_error() {
+  return !firmware_update_in_progress() && is_error_locked() && device_.clear_error();
 }
 
 // --- Firmware update (ABOUT_I2C_BOOTLOADER.md) ---
@@ -688,6 +731,12 @@ void FaderBuddy::update_tick_() {
       // An "ensure up to date" automation must not see an error, or reflash.
       options.skip_if_current = !update_force_;
       update_phase_ = UPDATE_PHASE_RUNNING;
+      if (calibration_status_ == CALIBRATION_REQUESTED || calibration_status_ == CALIBRATION_RUNNING) {
+        calibration_status_ = calibration_status_ == CALIBRATION_REQUESTED ? CALIBRATION_START_UNCONFIRMED
+                                                                          : CALIBRATION_RESULT_UNCONFIRMED;
+        calibration_request_note_ = nullptr;
+        notify_status_changed_();
+      }
       updater_.start(firmware_, options);
       if (!updater_.running()) {
         finish_update_(false, updater_.error_message());
@@ -774,6 +823,9 @@ void FaderBuddy::finish_update_(bool ok, const char *error) {
 
   if (ok) {
     FB_LOGI("update_firmware: success, now at v%u.%u", firmware_.fw_version >> 8, firmware_.fw_version & 0xFF);
+    if (last_mode_ == MODE_SELF_CALIBRATION) {
+      last_mode_ = MODE_INPUT_IDLE;
+    }
     // Re-read rather than assume, so firmware_update_status() is right
     // without a reboot.
     bootloader_resident_ = false;

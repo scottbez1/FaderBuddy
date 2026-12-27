@@ -229,6 +229,83 @@ static void test_calibration_status_follows_mode() {
   fader->set_state(MODE_ERROR, false, 0, 0);
   fb->poll();
   TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_FAILED, fb->get_calibration_status());
+  TEST_ASSERT_TRUE(fb->is_error_locked());
+  fader->set_state(MODE_INPUT_IDLE, false, 0, 0);
+  fb->poll();
+  TEST_ASSERT_FALSE(fb->is_error_locked());
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_FAILED, fb->get_calibration_status());
+}
+
+static void test_error_clear_waits_for_poll_confirmation() {
+  fader->set_state(MODE_ERROR, false, 0, 0);
+  fb->begin();
+  int changes = events->status_changes;
+  fb->poll();
+  TEST_ASSERT_TRUE(fb->is_error_locked());
+  TEST_ASSERT_EQUAL(changes + 1, events->status_changes);
+  fb->poll();
+  TEST_ASSERT_EQUAL(changes + 1, events->status_changes);
+
+  fb->run_self_calibration();
+  TEST_ASSERT_EQUAL_STRING("Calibration blocked: clear the fader error first", fb->get_calibration_request_note());
+  TEST_ASSERT_TRUE(fader->last_app_write(REG_SELF_CAL).empty());
+
+  fader->mode = FakeFader::ABSENT;
+  TEST_ASSERT_FALSE(fb->clear_error());
+  fb->poll();
+  TEST_ASSERT_TRUE(fb->is_error_locked());
+  fader->mode = FakeFader::APP;
+  TEST_ASSERT_TRUE(fb->clear_error());
+  TEST_ASSERT_EQUAL(1, fader->last_app_write(REG_CLEAR_ERROR).size());
+  fb->poll();
+  TEST_ASSERT_TRUE(fb->is_error_locked());
+  changes = events->status_changes;
+  fader->set_state(MODE_INPUT_IDLE, false, 0, 0);
+  fb->poll();
+  TEST_ASSERT_FALSE(fb->is_error_locked());
+  TEST_ASSERT_EQUAL(changes + 1, events->status_changes);
+  TEST_ASSERT_FALSE(fb->clear_error());
+}
+
+static void test_calibration_request_reports_rejections_and_missing_start() {
+  fb->begin();
+  fb->run_self_calibration(true);
+  TEST_ASSERT_EQUAL_STRING("Calibration blocked: firmware update pending or in progress", fb->get_calibration_request_note());
+  TEST_ASSERT_TRUE(fader->last_app_write(REG_SELF_CAL).empty());
+
+  fader->mode = FakeFader::ABSENT;
+  fb->run_self_calibration();
+  TEST_ASSERT_EQUAL_STRING("Calibration command could not be sent", fb->get_calibration_request_note());
+  fader->mode = FakeFader::APP;
+  fb->run_self_calibration();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_REQUESTED, fb->get_calibration_status());
+  int transactions = fader->transactions;
+  fb->run_self_calibration();
+  TEST_ASSERT_EQUAL(transactions, fader->transactions);
+  TEST_ASSERT_EQUAL_STRING("Calibration request already pending", fb->get_calibration_request_note());
+
+  platform->now += 3000;
+  fb->poll();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_START_UNCONFIRMED, fb->get_calibration_status());
+}
+
+static void test_calibration_can_time_out_then_report_a_late_result() {
+  fb->begin();
+  fb->run_self_calibration();
+  fader->set_state(MODE_SELF_CALIBRATION, false, 0, 0);
+  fb->poll();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_RUNNING, fb->get_calibration_status());
+  int transactions = fader->transactions;
+  fb->run_self_calibration();
+  TEST_ASSERT_EQUAL(transactions, fader->transactions);
+  TEST_ASSERT_EQUAL_STRING("Already calibrating", fb->get_calibration_request_note());
+
+  platform->now += 46000;
+  fb->poll();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_RESULT_UNCONFIRMED, fb->get_calibration_status());
+  fader->set_state(MODE_REMOTE_MOVEMENT_IN_PROGRESS, false, 0, 0);
+  fb->poll();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_MOTOR_DEFAULTS, fb->get_calibration_status());
 }
 
 static void test_absent_fader_is_reprobed_on_backoff_and_initializes() {
@@ -418,6 +495,9 @@ int main(int, char **) {
   RUN_TEST(test_events_from_state_changes);
   RUN_TEST(test_manual_moves_are_rate_limited_and_the_last_one_delivered);
   RUN_TEST(test_calibration_status_follows_mode);
+  RUN_TEST(test_error_clear_waits_for_poll_confirmation);
+  RUN_TEST(test_calibration_request_reports_rejections_and_missing_start);
+  RUN_TEST(test_calibration_can_time_out_then_report_a_late_result);
   RUN_TEST(test_absent_fader_is_reprobed_on_backoff_and_initializes);
   RUN_TEST(test_incompatible_protocol);
   RUN_TEST(test_update_firmware_end_to_end);

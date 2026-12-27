@@ -249,11 +249,23 @@ fader.set_layer_haptic_config(2, HAPTIC_DETENTS, 10, 4);
 
 ### run_self_calibration
 
-Sweeps the fader end to end and measures this unit's motor. See [Calibrating Your Fader](README.md#calibrating-your-fader).
+Requests an end-to-end sweep and motor measurement. Watch `on_status_changed`
+and read `get_calibration_status()` for progress and results. A rejected or
+duplicate request is reported by `get_calibration_request_note()` without
+replacing the current or last run's result. Pass `true` for `bus_busy` if your
+integration has reserved the bus for another fader's firmware update.
+See [Calibrating Your Fader](README.md#calibrating-your-fader).
 
 ```cpp
 fader.run_self_calibration();
 ```
+
+### clear_error
+
+Sends a clear command to a fader last seen in a latched error. A `true` return
+only means the command was sent; keep polling and use `is_error_locked()` to
+check whether the fader has left the error mode. The command does not retry a
+move or reset settings.
 
 ### Status
 
@@ -263,6 +275,8 @@ fader.run_self_calibration();
 - **get_serial_number()**: Uppercase hex, `""` until read.
 - **get_firmware_version()**: Packed as `(major << 8) | minor`.
 - **get_calibration_status()**: Whether the fader needs, is running, or has finished self-calibration.
+- **get_calibration_request_note()**: Reason the latest request was not sent, or `nullptr`.
+- **is_error_locked()**: Whether the last observed app mode was a latched error.
 - **is_awaiting_device()**: True while the fader hasn't answered its probe.
 
 ## Firmware updates

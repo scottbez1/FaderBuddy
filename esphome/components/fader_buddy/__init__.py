@@ -268,6 +268,9 @@ FaderBuddy = fader_buddy_ns.class_("FaderBuddy", cg.PollingComponent, i2c.I2CDev
 SelfCalibrationButton = fader_buddy_ns.class_(
     "SelfCalibrationButton", button.Button, cg.Parented.template(FaderBuddy)
 )
+ClearErrorButton = fader_buddy_ns.class_(
+    "ClearErrorButton", button.Button, cg.Parented.template(FaderBuddy)
+)
 FaderBuddyUpdate = fader_buddy_ns.class_(
     "FaderBuddyUpdate", update.UpdateEntity, cg.Parented.template(FaderBuddy)
 )
@@ -348,6 +351,7 @@ CONF_SERIAL_NUMBER = "serial_number"
 CONF_STATUS = "status"
 CONF_FIRMWARE_VERSION = "firmware_version"
 CONF_SELF_CALIBRATION = "self_calibration"
+CONF_CLEAR_ERROR = "clear_error"
 CONF_FIRMWARE_UPDATE = "firmware_update"
 
 # Diagnostic text sensors the hub creates itself, so a bare fader_buddy block
@@ -364,6 +368,7 @@ AUTO_TEXT_SENSORS = {
 # rather than a control.
 AUTO_BUTTONS = {
     CONF_SELF_CALIBRATION: ("Self Calibration", "mdi:tune-vertical"),
+    CONF_CLEAR_ERROR: ("Clear Error", "mdi:lock-open-variant"),
 }
 
 # The firmware update entity. Only created for a fader with a firmware image
@@ -459,6 +464,11 @@ CONFIG_SCHEMA = cv.All(
             SelfCalibrationButton,
             entity_category="config",
             icon=AUTO_BUTTONS[CONF_SELF_CALIBRATION][1],
+        ),
+        cv.Optional(CONF_CLEAR_ERROR, default={}): button.button_schema(
+            ClearErrorButton,
+            entity_category="config",
+            icon=AUTO_BUTTONS[CONF_CLEAR_ERROR][1],
         ),
         # Only created when a firmware image is configured (see to_code).
         # Whether an update is available is decided on the device at runtime.

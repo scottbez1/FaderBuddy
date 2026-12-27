@@ -97,7 +97,8 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
                                uint8_t range_end = HAPTIC_RANGE_END_DEFAULT, float snap_point = 0.5f) {
     fader_.set_layer_haptic_config(layer, mode, detent_count, detent_strength, range_start, range_end, snap_point);
   }
-  void run_self_calibration() { fader_.run_self_calibration(); }
+  void run_self_calibration() { fader_.run_self_calibration(update_pending_ || s_update_in_progress); }
+  void clear_error();
 
   // Configuration, from codegen
   void set_invert(bool invert) { fader_.set_invert(invert); }
@@ -193,9 +194,7 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
   // calibration status when there is something to say about it.
   std::string status_text_() const;
   std::string firmware_status_text_() const;
-  // Publish arbitrary text to the status sensor, for transient states that
-  // status_text_() doesn't cover (update progress, failure reasons).
-  void publish_status_(const std::string &text);
+  void publish_status_();
   // Publish status_text_() and the update entity state together.
   void publish_firmware_state_();
 
@@ -207,6 +206,8 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
 
   text_sensor::TextSensor *serial_text_sensor_{nullptr};
   text_sensor::TextSensor *status_text_sensor_{nullptr};
+  std::string firmware_activity_;
+  const char *clear_error_note_{nullptr};
 #ifdef USE_UPDATE
   FaderBuddyUpdate *update_entity_{nullptr};
 #endif
@@ -233,6 +234,11 @@ class FaderBuddy : public PollingComponent, public i2c::I2CDevice, private ::fad
 class SelfCalibrationButton : public button::Button, public Parented<FaderBuddy> {
  protected:
   void press_action() override { this->parent_->run_self_calibration(); }
+};
+
+class ClearErrorButton : public button::Button, public Parented<FaderBuddy> {
+ protected:
+  void press_action() override { this->parent_->clear_error(); }
 };
 
 template<typename... Ts> class SetActiveLayerAction : public Action<Ts...> {

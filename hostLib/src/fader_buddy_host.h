@@ -106,6 +106,9 @@ class FaderBuddy : private UpdateObserver {
     CALIBRATION_SUCCEEDED,
     CALIBRATION_MOTOR_DEFAULTS,  // endpoints found, motor measurement discarded
     CALIBRATION_FAILED,          // endpoint sweep found no usable travel
+    CALIBRATION_REQUESTED,
+    CALIBRATION_START_UNCONFIRMED,
+    CALIBRATION_RESULT_UNCONFIRMED,
   };
 
   // What installing the packaged image would do, from cached state.
@@ -157,7 +160,8 @@ class FaderBuddy : private UpdateObserver {
   void store_initial_layer_haptic_config(uint8_t layer, uint8_t mode, uint8_t detent_count, uint8_t detent_strength,
                                          uint8_t range_start = HAPTIC_RANGE_START_DEFAULT,
                                          uint8_t range_end = HAPTIC_RANGE_END_DEFAULT, float snap_point = 0.5f);
-  void run_self_calibration();
+  void run_self_calibration(bool bus_busy = false);
+  bool clear_error();
   void set_invert(bool invert) { invert_ = invert; }
   void set_layer_value_change_min_interval(uint8_t layer, uint32_t min_interval_ms);
   // Speed used for moves on this layer when the caller doesn't name one.
@@ -172,6 +176,10 @@ class FaderBuddy : private UpdateObserver {
   // Uppercase hex, "" until read.
   const char *get_serial_number() const { return serial_number_; }
   CalibrationStatus get_calibration_status() const { return calibration_status_; }
+  const char *get_calibration_request_note() const { return calibration_request_note_; }
+  bool is_error_locked() const {
+    return !awaiting_device_ && !bootloader_resident_ && !incompatible_ && last_mode_ == MODE_ERROR;
+  }
   // The last REG_STATE read, decoded.
   const FaderState &get_last_state() const { return last_state_; }
   // The fader didn't answer its probe; poll() keeps re-probing.
@@ -243,6 +251,8 @@ class FaderBuddy : private UpdateObserver {
   Mode last_mode_{MODE_INPUT_IDLE};
   char serial_number_[SERIAL_NUMBER_LEN * 2 + 1] = {0};
   CalibrationStatus calibration_status_{CALIBRATION_UNKNOWN};
+  const char *calibration_request_note_{nullptr};
+  uint32_t calibration_deadline_{0};
   bool invert_{false};
   bool last_touch_{false};
   uint8_t last_double_tap_nonce_{0};

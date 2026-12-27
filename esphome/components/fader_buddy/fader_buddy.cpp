@@ -77,6 +77,20 @@ void FaderBuddy::loop() {
 
 void FaderBuddy::update() { fader_.poll(); }
 
+void FaderBuddy::clear_error() {
+  if (!fader_.is_error_locked()) {
+    return;
+  }
+  if (update_pending_ || s_update_in_progress) {
+    clear_error_note_ = "Clear blocked by firmware update";
+  } else if (!fader_.clear_error()) {
+    clear_error_note_ = "Clear Error command could not be sent";
+  } else {
+    clear_error_note_ = "Clear requested; fader has not confirmed recovery";
+  }
+  publish_status_();
+}
+
 void FaderBuddy::dump_config() {
   LOG_I2C_DEVICE(this);
   if (this->is_failed()) {
@@ -116,6 +130,9 @@ void FaderBuddy::on_serial_number(const char *serial) {
 }
 
 void FaderBuddy::on_status_changed() {
+  if (!fader_.is_error_locked()) {
+    clear_error_note_ = nullptr;
+  }
   this->publish_firmware_state_();
   // ESPHome never calls loop() or update() on a failed component, which is
   // right for a fader whose protocol is too old to talk to at all - but only
@@ -130,7 +147,8 @@ void FaderBuddy::on_status_changed() {
 // label, and the update entity switches to installing right away rather than
 // waiting for the first page to be written.
 void FaderBuddy::on_firmware_update_stage(const char *label) {
-  publish_status_(std::string("Updating: ") + label);
+  firmware_activity_ = std::string("Updating: ") + label;
+  publish_status_();
 #ifdef USE_UPDATE
   if (this->update_entity_ != nullptr) {
     this->update_entity_->publish_installing();
@@ -147,7 +165,8 @@ void FaderBuddy::on_firmware_update_stage(const char *label) {
 void FaderBuddy::on_firmware_update_progress(const char *label, uint8_t percent) {
   char buf[48];
   snprintf(buf, sizeof(buf), "Updating: %s %u%%", label, percent);
-  publish_status_(buf);
+  firmware_activity_ = buf;
+  publish_status_();
 #ifdef USE_UPDATE
   if (this->update_entity_ != nullptr) {
     this->update_entity_->publish_progress(percent);
@@ -163,12 +182,8 @@ void FaderBuddy::on_firmware_update_result(bool success, const char *error) {
   if (attempt_finished) {
     holds_bus_ = false;
     s_update_in_progress = false;
-    if (!success) {
-      // The library has already republished the fader's state after the
-      // attempt. The update entity has no error field, so only the status
-      // sensor can show why it failed.
-      publish_status_(status_text_() + " - update failed: " + error);
-    }
+    firmware_activity_ = success ? std::string() : std::string("Update failed: ") + error;
+    publish_firmware_state_();
   }
   on_firmware_update_result_->trigger(success, std::string(error));
 }
@@ -224,7 +239,20 @@ std::string FaderBuddy::firmware_version_string_() const {
 }
 
 std::string FaderBuddy::status_text_() const {
-  std::string text = firmware_status_text_();
+  std::string text;
+  if (fader_.is_error_locked()) {
+    text = "Error: movement locked. Check travel, then Clear Error - ";
+  }
+  if (update_pending_) {
+    text += "Update pending";
+  } else if (holds_bus_ && !firmware_activity_.empty()) {
+    text += firmware_activity_;
+  } else {
+    text += firmware_status_text_();
+    if (!firmware_activity_.empty()) {
+      text += " - " + firmware_activity_;
+    }
+  }
   switch (fader_.get_calibration_status()) {
     case ::faderbuddy::FaderBuddy::CALIBRATION_UNKNOWN:
       break;
@@ -234,15 +262,32 @@ std::string FaderBuddy::status_text_() const {
     case ::faderbuddy::FaderBuddy::CALIBRATION_RUNNING:
       text += " - calibrating";
       break;
+    case ::faderbuddy::FaderBuddy::CALIBRATION_REQUESTED:
+      text += " - calibration requested";
+      break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_SUCCEEDED:
       text += " - calibration succeeded";
       break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_MOTOR_DEFAULTS:
-      text += " - calibration incomplete: motor measurement failed, using default motor tuning";
+      text += " - endpoints calibrated; using default motor tuning";
       break;
     case ::faderbuddy::FaderBuddy::CALIBRATION_FAILED:
-      text += " - calibration failed: no fader travel detected, check motor and potentiometer wiring";
+      text += " - calibration failed: no usable travel; check wiring";
       break;
+    case ::faderbuddy::FaderBuddy::CALIBRATION_START_UNCONFIRMED:
+      text += " - calibration start not confirmed";
+      break;
+    case ::faderbuddy::FaderBuddy::CALIBRATION_RESULT_UNCONFIRMED:
+      text += " - calibration result not confirmed";
+      break;
+  }
+  if (const char *note = fader_.get_calibration_request_note()) {
+    text += " - ";
+    text += note;
+  }
+  if (fader_.is_error_locked() && clear_error_note_ != nullptr) {
+    text += " - ";
+    text += clear_error_note_;
   }
   return text;
 }
@@ -281,19 +326,19 @@ std::string FaderBuddy::firmware_status_text_() const {
   return text;
 }
 
-void FaderBuddy::publish_status_(const std::string &text) {
+void FaderBuddy::publish_status_() {
   if (this->status_text_sensor_ != nullptr) {
-    this->status_text_sensor_->publish_state(text);
+    this->status_text_sensor_->publish_state(status_text_());
   }
 }
 
 // Called whenever the fader's firmware state changes, so the status sensor and
 // the update entity stay in sync.
 void FaderBuddy::publish_firmware_state_() {
+  publish_status_();
   // A waiting fader keeps showing as pending, whatever else changes while it
   // waits (a re-probe, a check for updates), until its turn comes.
   if (update_pending_) {
-    publish_status_("Update pending");
 #ifdef USE_UPDATE
     if (this->update_entity_ != nullptr) {
       this->update_entity_->publish_pending();
@@ -301,7 +346,9 @@ void FaderBuddy::publish_firmware_state_() {
 #endif
     return;
   }
-  publish_status_(status_text_());
+  if (holds_bus_) {
+    return;
+  }
 #ifdef USE_UPDATE
   if (this->update_entity_ != nullptr) {
     // UPDI_REQUIRED still shows as out of date, so the user sees it needs attention.

@@ -139,8 +139,9 @@ For additional complete working examples, see the `esphome/examples/` directory:
 - **firmware_image** (optional): Path to a locally built firmware image, for testing unreleased firmware. Mutually exclusive with `firmware`.
 - **firmware_update** (optional): Options for the auto-created firmware update entity. Not created with `firmware: none`. Config category.
 - **serial_number** (optional): Options for the auto-created serial number text sensor (`name`, `id`, `icon`, `internal`, …). Diagnostic category.
-- **status** (optional): Options for the auto-created status text sensor, which shows the firmware version, update availability, update progress and self-calibration results. Diagnostic category.
+- **status** (optional): Options for the auto-created status text sensor, which shows firmware information, latched fader errors, and self-calibration feedback. Diagnostic category.
 - **self_calibration** (optional): Options for the auto-created self-calibration button. Config category.
+- **clear_error** (optional): Options for the auto-created Clear Error button. Config category.
 
 ### Triggers
 
@@ -351,9 +352,12 @@ Each fader creates two diagnostic text sensors automatically:
   hex string, handy for identifying a specific board. Read once at startup.
 - **status** — the fader's state as text, e.g. `Firmware 1.4`,
   `Firmware 1.3 - update to 1.4 available`, `Not responding`, or progress
-  during an update. It also reports self-calibration: `calibrating` while it
-  runs, then whether it succeeded or failed (and why), and
-  `motor not calibrated` at startup for a fader that has never been calibrated.
+  during an update. It also reports movement lockouts and self-calibration:
+  whether the request was blocked or sent, whether the fader confirmed it was
+  calibrating, and the result. `Endpoints calibrated; using default motor tuning`
+  means the endpoint sweep worked but the motor measurement could not be used.
+  `Start not confirmed` or `result not confirmed` means ESPHome could not verify
+  what happened, not that the calibration necessarily failed.
 
 Both take the standard ESPHome text sensor options, on the hub:
 
@@ -442,8 +446,12 @@ installed` on its status sensor, and is recovered by installing the
 - In a bidirectional setup, slow devices such as Zigbee lights can cause Home Assistant to queue brightness updates. These may move the fader after you let go, replaying your input. Rate limiting reduces this backlog.
 
 **Fader doesn't move to commanded position:**
-- Run self-calibration: `fader_buddy.run_self_calibration`
-- Check that you're not in an error state (power cycle if needed)
+- If **Status** says `Error: movement locked`, check for an obstruction or a
+  loose motor or potentiometer connection, then press **Clear Error**. The fader
+  won't retry the failed move, and the warning stays until the fader confirms
+  recovery. If it locks again, investigate the cause before clearing it again.
+- Once the fader is unlocked, use **Self Calibration** (or
+  `fader_buddy.run_self_calibration`) if needed. Read the result in **Status**.
 
 ## Advanced: firmware updates
 
