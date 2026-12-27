@@ -160,6 +160,10 @@ layer-addressed registers.
 
 ### 0.7.0
 
+- An **Error** binary sensor (device class `problem`) turns on while the fader
+  is locked after a failed move or calibration, and a **Clear Error** button
+  unlocks it. The Status sensor also says when a self-calibration was requested
+  but `did not start`.
 - Internal: the component is now a thin wrapper over the shared host library
   (`hostLib/`), which holds the protocol handling, layer and event logic, and
   the firmware update sequence. No configuration, entity or automation
@@ -307,6 +311,12 @@ sensor, and position/touch/double-tap handling.
 ---
 
 ## Host library (hostLib)
+
+### Unreleased
+
+- `clear_error()` and `is_error_locked()`, with `on_status_changed` fired on
+  entering and leaving the error. `CalibrationStatus` gains
+  `CALIBRATION_REQUESTED` and `CALIBRATION_NOT_STARTED`.
 
 ### 0.1.0
 

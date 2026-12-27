@@ -249,11 +249,21 @@ fader.set_layer_haptic_config(2, HAPTIC_DETENTS, 10, 4);
 
 ### run_self_calibration
 
-Sweeps the fader end to end and measures this unit's motor. See [Calibrating Your Fader](README.md#calibrating-your-fader).
+Sweeps the fader end to end and measures this unit's motor. Watch
+`on_status_changed` and read `get_calibration_status()`: `CALIBRATION_REQUESTED`,
+then `CALIBRATION_RUNNING` and the result, or `CALIBRATION_NOT_STARTED` if the
+command wasn't delivered or the fader didn't start within 2 s (it refuses while
+`is_error_locked()`). Ignored while a calibration is already running. See [Calibrating Your Fader](README.md#calibrating-your-fader).
 
 ```cpp
 fader.run_self_calibration();
 ```
+
+### clear_error
+
+Takes the fader out of a latched error without retrying the failed move.
+`is_error_locked()` turns false, with an `on_status_changed`, once a poll sees
+the fader recover.
 
 ### Status
 
@@ -263,6 +273,7 @@ fader.run_self_calibration();
 - **get_serial_number()**: Uppercase hex, `""` until read.
 - **get_firmware_version()**: Packed as `(major << 8) | minor`.
 - **get_calibration_status()**: Whether the fader needs, is running, or has finished self-calibration.
+- **is_error_locked()**: The fader latched an error and ignores position commands until `clear_error()`.
 - **is_awaiting_device()**: True while the fader hasn't answered its probe.
 
 ## Firmware updates

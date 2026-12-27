@@ -229,6 +229,59 @@ static void test_calibration_status_follows_mode() {
   fader->set_state(MODE_ERROR, false, 0, 0);
   fb->poll();
   TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_FAILED, fb->get_calibration_status());
+  TEST_ASSERT_TRUE(fb->is_error_locked());
+  fader->set_state(MODE_INPUT_IDLE, false, 0, 0);
+  fb->poll();
+  TEST_ASSERT_FALSE(fb->is_error_locked());
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_FAILED, fb->get_calibration_status());
+}
+
+static void test_error_lock_follows_mode_until_a_poll_confirms_recovery() {
+  fader->set_state(MODE_ERROR, false, 0, 0);
+  fb->begin();
+  int changes = events->status_changes;
+  fb->poll();
+  TEST_ASSERT_TRUE(fb->is_error_locked());
+  TEST_ASSERT_EQUAL(changes + 1, events->status_changes);
+  fb->poll();
+  TEST_ASSERT_EQUAL(changes + 1, events->status_changes);
+
+  fb->clear_error();
+  TEST_ASSERT_EQUAL(1, fader->last_app_write(REG_CLEAR_ERROR).size());
+  TEST_ASSERT_TRUE(fb->is_error_locked());
+  fader->set_state(MODE_INPUT_IDLE, false, 0, 0);
+  fb->poll();
+  TEST_ASSERT_FALSE(fb->is_error_locked());
+  TEST_ASSERT_EQUAL(changes + 2, events->status_changes);
+}
+
+static void test_calibration_that_never_starts_is_reported() {
+  fb->begin();
+  fader->mode = FakeFader::ABSENT;
+  fb->run_self_calibration();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_NOT_STARTED, fb->get_calibration_status());
+
+  // Sent, but the fader stays put (as it does in MODE_ERROR).
+  fader->mode = FakeFader::APP;
+  fb->run_self_calibration();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_REQUESTED, fb->get_calibration_status());
+  fb->poll();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_REQUESTED, fb->get_calibration_status());
+  platform->now += 3000;
+  fb->poll();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_NOT_STARTED, fb->get_calibration_status());
+}
+
+static void test_calibration_request_is_not_resent_while_running() {
+  fb->begin();
+  fb->run_self_calibration();
+  fader->set_state(MODE_SELF_CALIBRATION, false, 0, 0);
+  fb->poll();
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_RUNNING, fb->get_calibration_status());
+  int transactions = fader->transactions;
+  fb->run_self_calibration();
+  TEST_ASSERT_EQUAL(transactions, fader->transactions);
+  TEST_ASSERT_EQUAL(FaderBuddy::CALIBRATION_RUNNING, fb->get_calibration_status());
 }
 
 static void test_absent_fader_is_reprobed_on_backoff_and_initializes() {
@@ -418,6 +471,9 @@ int main(int, char **) {
   RUN_TEST(test_events_from_state_changes);
   RUN_TEST(test_manual_moves_are_rate_limited_and_the_last_one_delivered);
   RUN_TEST(test_calibration_status_follows_mode);
+  RUN_TEST(test_error_lock_follows_mode_until_a_poll_confirms_recovery);
+  RUN_TEST(test_calibration_that_never_starts_is_reported);
+  RUN_TEST(test_calibration_request_is_not_resent_while_running);
   RUN_TEST(test_absent_fader_is_reprobed_on_backoff_and_initializes);
   RUN_TEST(test_incompatible_protocol);
   RUN_TEST(test_update_firmware_end_to_end);
